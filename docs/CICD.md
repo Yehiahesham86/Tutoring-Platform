@@ -104,8 +104,11 @@ Order: Bootstrap workflow → GitHub variables/secret/environment → push to ma
    `terraform init -reconfigure` (the old local state is empty). Before the
    first apply, remove the old `stock-*` resources reported by Bootstrap: [STATE.md scenario 3](STATE.md#3-resources-exist-in-aws-but-not-in-the-state).
 3. **GitHub** (Settings → Secrets and variables → Actions):
-   - secrets: `AWS_PLAN_ROLE_ARN` and `AWS_DEPLOY_ROLE_ARN` (from the
-     Bootstrap run summary; kept as secrets by choice, so they are masked in logs)
+   - secrets (from the Bootstrap run summary; kept as secrets by choice, so they are masked in logs):
+     - `AWS_PLAN_ROLE_ARN` as a **repository** secret. The CI plan job has no
+       environment, so it can't read environment secrets.
+     - `AWS_DEPLOY_ROLE_ARN` as a secret of environment **`aws-prod`**. Only the
+       approved CD job can read it.
    - variables: `SOURCE_HOST` and `SOURCE_PORT`
      (the Pinggy address; update it when the tunnel restarts, e.g.
      `gh variable set SOURCE_PORT --body 12345`)

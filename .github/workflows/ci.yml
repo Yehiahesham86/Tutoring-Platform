@@ -190,6 +190,14 @@ jobs:
       TF_VAR_database_password: ${{ secrets.TF_VAR_DATABASE_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
+      # what the role's trust policy must match (claims only; the token itself is never printed)
+      - name: OIDC token claims
+        run: |
+          curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" \
+            | jq -r .value | cut -d. -f2 | tr '_-' '/+' \
+            | { p=$(cat); while [ $(( ${#p} % 4 )) -ne 0 ]; do p="$p="; done; echo "$p"; } \
+            | base64 -d | jq '{sub, aud, iss, repository, ref, environment}'
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_PLAN_ROLE_ARN }}

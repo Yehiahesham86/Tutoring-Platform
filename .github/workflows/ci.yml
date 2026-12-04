@@ -7,7 +7,7 @@
 #   plan       terraform plan against real AWS with a READ-ONLY role (after all
 #              checks pass). On main the saved plan is stored in the state bucket
 #              (s3://<state>/plans/<sha>/) for CD to apply unchanged.
-#              Skipped until AWS_PLAN_ROLE_ARN is set (docs/CICD.md).
+#              Skipped until the secret AWS_PLAN_ROLE_ARN is set (docs/CICD.md).
 name: CI
 
 on:
@@ -154,12 +154,27 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  # secrets can't be used in a job-level `if:` -> this job checks whether the
+  # secret AWS_PLAN_ROLE_ARN is set and passes only true/false to the plan job
+  plan-gate:
+    name: Plan enabled?
+    runs-on: ubuntu-24.04
+    outputs:
+      enabled: ${{ steps.check.outputs.enabled }}
+    steps:
+      - id: check
+        env:
+          ROLE: ${{ secrets.AWS_PLAN_ROLE_ARN }}
+        run: |
+          if [ -n "$ROLE" ]; then echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else echo "enabled=false" >> "$GITHUB_OUTPUT"; echo "::notice::Secret AWS_PLAN_ROLE_ARN not set: terraform plan skipped (docs/CICD.md)"; fi
+
   plan:
     name: Terraform plan (AWS, read-only)
-    needs: [terraform, spark-tests, dbt-parse, images, secrets]
+    needs: [plan-gate, terraform, spark-tests, dbt-parse, images, secrets]
     # needs the one-time setup; forks never get secrets/OIDC tokens
     if: >-
-      vars.AWS_PLAN_ROLE_ARN != '' &&
+      needs.plan-gate.outputs.enabled == 'true' &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     permissions:
@@ -177,7 +192,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          role-to-assume: ${{ secrets.AWS_PLAN_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
       - uses: hashicorp/setup-terraform@v3
         with:

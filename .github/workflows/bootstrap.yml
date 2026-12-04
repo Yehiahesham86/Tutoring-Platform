@@ -129,12 +129,12 @@ jobs:
           DEPLOY_ROLE=$(terraform output -raw github_deploy_role_arn)
           {
             echo "### Bootstrap done"
-            echo "| GitHub variable | value |"
+            echo "| GitHub secret | value |"
             echo "|---|---|"
             echo "| AWS_PLAN_ROLE_ARN | \`$PLAN_ROLE\` |"
             echo "| AWS_DEPLOY_ROLE_ARN | \`$DEPLOY_ROLE\` |"
             echo
-            echo "1. Add both as repository variables (Settings -> Secrets and variables -> Actions -> Variables)."
+            echo "1. Add both as repository secrets (Settings -> Secrets and variables -> Actions -> Secrets)."
             echo "2. **Delete the access key** in IAM and the 2 secrets of environment aws-bootstrap."
           } >> "$GITHUB_STEP_SUMMARY"
 

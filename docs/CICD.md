@@ -30,7 +30,7 @@ you: Run "CD - Terraform" (sha) ──► approve aws-prod ──► download th
 | Secret scan | gitleaks over the pushed commits | none |
 | **Terraform plan** | real `terraform plan` against AWS + the S3 state, after all the checks above pass. Result in the job summary. **On main** the saved plan goes to `plans/<sha>/` | read-only role |
 
-- The plan job is **skipped** until the variable `AWS_PLAN_ROLE_ARN` exists, and
+- The plan job is **skipped** until the secret `AWS_PLAN_ROLE_ARN` exists, and
   for pull requests from forks (they get no secrets or OIDC token).
 - The plan job can't change AWS: `tutoring-github-plan` has `ReadOnlyAccess` plus
   only the state lock and `plans/` upload. That matters because PR code runs in
@@ -104,8 +104,9 @@ Order: Bootstrap workflow → GitHub variables/secret/environment → push to ma
    `terraform init -reconfigure` (the old local state is empty). Before the
    first apply, remove the old `stock-*` resources reported by Bootstrap: [STATE.md scenario 3](STATE.md#3-resources-exist-in-aws-but-not-in-the-state).
 3. **GitHub** (Settings → Secrets and variables → Actions):
-   - variables: `AWS_PLAN_ROLE_ARN` and `AWS_DEPLOY_ROLE_ARN` (from the
-     Bootstrap run summary), plus `SOURCE_HOST` and `SOURCE_PORT`
+   - secrets: `AWS_PLAN_ROLE_ARN` and `AWS_DEPLOY_ROLE_ARN` (from the
+     Bootstrap run summary; kept as secrets by choice, so they are masked in logs)
+   - variables: `SOURCE_HOST` and `SOURCE_PORT`
      (the Pinggy address; update it when the tunnel restarts, e.g.
      `gh variable set SOURCE_PORT --body 12345`)
    - secret: `TF_VAR_DATABASE_PASSWORD`

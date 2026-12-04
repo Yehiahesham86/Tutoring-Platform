@@ -15,7 +15,7 @@
 # A saved plan is refused by Terraform if the state changed after it was made
 # ("Saved plan is stale") -> re-run CI on main for a fresh plan.
 #
-# Needs (docs/CICD.md): repo variable AWS_DEPLOY_ROLE_ARN, environment aws-prod.
+# Needs (docs/CICD.md): repo secret AWS_DEPLOY_ROLE_ARN, environment aws-prod.
 name: CD - Terraform
 
 on:
@@ -51,9 +51,9 @@ jobs:
         id: sha
         env:
           INPUT_SHA: ${{ inputs.sha }}
-          ROLE: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          ROLE: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
         run: |
-          [ -n "$ROLE" ] || { echo "::error::Missing variable AWS_DEPLOY_ROLE_ARN. See docs/CICD.md."; exit 1; }
+          [ -n "$ROLE" ] || { echo "::error::Missing secret AWS_DEPLOY_ROLE_ARN. See docs/CICD.md."; exit 1; }
           if [ -z "$INPUT_SHA" ]; then
             INPUT_SHA="$GITHUB_SHA"   # dispatched from main = its head
           fi
@@ -77,7 +77,7 @@ jobs:
 
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Download plan made by CI

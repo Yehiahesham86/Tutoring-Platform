@@ -38,7 +38,7 @@ terraform plan -out tfplan && terraform apply tfplan
 mv backend.tf.off backend.tf
 terraform init -migrate-state -force-copy   # bootstrap state -> s3://…/bootstrap/terraform.tfstate
 rm -f terraform.tfstate terraform.tfstate.backup tfplan
-terraform output                            # role ARNs -> GitHub variables AWS_PLAN_ROLE_ARN / AWS_DEPLOY_ROLE_ARN
+terraform output                            # role ARNs -> GitHub secrets AWS_PLAN_ROLE_ARN / AWS_DEPLOY_ROLE_ARN
 cd ..
 terraform init                              # main root now uses the S3 backend
 ```

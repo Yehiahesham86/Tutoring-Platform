@@ -5,7 +5,7 @@
 | What | How | Why |
 |---|---|---|
 | Where | S3 `tutoring-tfstate-yh-1345`, key `tutoring-platform/terraform.tfstate` (`backend.tf`) | DevPod and the CD workflow see the same state. A laptop or container can be lost without losing track of what exists in AWS |
-| Who creates the bucket | Separate root `bootstrap/`, applied once | The main root can't own the bucket its state lives in: `terraform destroy` would delete it |
+| Who creates the bucket | Separate root `bootstrap/`, applied once (Bootstrap workflow or DevPod); its own state then moves into the bucket | The main root can't own the bucket its state lives in: `terraform destroy` would delete it |
 | Locking | S3 native lockfile (`use_lockfile = true`, Terraform ≥ 1.10), writes `<key>.tflock` | Two applies at once (DevPod + CD) would corrupt the state. No DynamoDB table needed |
 | History | Bucket versioning. Old versions are kept 90 days, and the newest 20 are always kept | Roll back a corrupted state or one damaged by a bad apply |
 | Protection | SSE-S3, public access blocked, ACLs off, TLS-only bucket policy, `prevent_destroy` | The state has the DB password in plain text (DMS endpoint) |
@@ -23,10 +23,21 @@ uses the separate read-only role.
 ## Scenarios
 
 ### 1. First setup (once per AWS account)
+**From GitHub (recommended):** the `Bootstrap` workflow
+(`.github/workflows/bootstrap.yml`) with a one-time access key. See
+[CICD.md, one-time setup](CICD.md#one-time-setup-cd-fails-fast-and-the-ci-plan-is-skipped-until-it-is-done).
+It applies with a local state and then migrates that state into
+`bootstrap/terraform.tfstate` in the bucket it just created.
+
+**From the DevPod** (your own credentials):
 ```bash
 cd bootstrap
+mv backend.tf backend.tf.off                # bucket doesn't exist yet -> local state first
 terraform init
 terraform plan -out tfplan && terraform apply tfplan
+mv backend.tf.off backend.tf
+terraform init -migrate-state -force-copy   # bootstrap state -> s3://…/bootstrap/terraform.tfstate
+rm -f terraform.tfstate terraform.tfstate.backup tfplan
 terraform output                            # role ARNs -> GitHub variables AWS_PLAN_ROLE_ARN / AWS_DEPLOY_ROLE_ARN
 cd ..
 terraform init                              # main root now uses the S3 backend
@@ -126,12 +137,17 @@ empty state. The next `apply` starts from zero. Nothing else to do.
    `aws s3api delete-objects` over `list-object-versions`).
 4. `terraform destroy` in `bootstrap/`.
 
-### 9. Lost the bootstrap's local state
-The bucket is still there and still works. To manage it with Terraform again:
+### 9. Bucket exists but the bootstrap state is missing
+The bootstrap state normally lives in the bucket (`bootstrap/terraform.tfstate`).
+If the bucket was made by hand, or the state object was deleted, the Bootstrap
+workflow stops with an error. Fix it from the DevPod:
 ```bash
-cd bootstrap && terraform init
+cd bootstrap && terraform init               # backend = the existing bucket
 terraform import aws_s3_bucket.state tutoring-tfstate-yh-1345
-# + the other aws_s3_bucket_* resources and the IAM role / OIDC provider
+# + aws_s3_bucket_versioning.state, _public_access_block, _server_side_encryption_configuration,
+#   _lifecycle_configuration, _ownership_controls, _policy (all with the bucket name as id),
+#   aws_iam_role.github_plan[0] / github_deploy[0] (role names), OIDC provider (its ARN)
+terraform plan                               # until: No changes
 ```
 
 ### 10. Drift (someone changed AWS in the console)

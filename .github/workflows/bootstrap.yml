@@ -1,0 +1,163 @@
+# Bootstrap: creates the Terraform state bucket + GitHub OIDC roles (bootstrap/).
+# Manual only (Actions -> "Bootstrap" -> Run workflow), run ONCE (or to change them).
+#
+# This is the only workflow that uses static AWS access keys: before it runs, no
+# OIDC role exists that CI/CD could assume. Keys are ENVIRONMENT secrets of
+# `aws-bootstrap` (required reviewer), so no other job can read them.
+# After a successful apply: delete the access key in IAM and the 2 secrets.
+#
+#   first run   bucket missing  -> apply with local state -> migrate state into the bucket
+#   later runs  bucket exists   -> state from s3://<bucket>/bootstrap/terraform.tfstate
+#   apply=false                 -> plan only (safe dry run)
+name: Bootstrap - state bucket + OIDC roles
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Apply (false = plan only)
+        type: boolean
+        default: false
+      create_oidc_provider:
+        description: Create the GitHub OIDC provider (false if the account already has one)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform-bootstrap
+  cancel-in-progress: false
+
+env:
+  TF_VERSION: 1.13.4
+  AWS_REGION: us-east-1
+  STATE_BUCKET: tutoring-tfstate-yh-1345        # = bootstrap/backend.tf + ../backend.tf
+  BOOTSTRAP_KEY: bootstrap/terraform.tfstate
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+
+jobs:
+  bootstrap:
+    name: bootstrap (plan / apply)
+    runs-on: ubuntu-24.04
+    environment: aws-bootstrap
+    defaults:
+      run:
+        working-directory: bootstrap
+    env:
+      TF_VAR_create_oidc_provider: ${{ inputs.create_oidc_provider }}
+    steps:
+      - name: Check secrets
+        env:
+          KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          KEY_SECRET: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        working-directory: .
+        run: |
+          if [ -z "$KEY_ID" ] || [ -z "$KEY_SECRET" ]; then
+            echo "::error::Add AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY as secrets of the aws-bootstrap environment (docs/CICD.md)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Who am I
+        run: aws sts get-caller-identity --query '{Account:Account,Arn:Arn}' --output table
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Detect first run
+        id: mode
+        run: |
+          if aws s3api head-bucket --bucket "$STATE_BUCKET" 2>/dev/null; then
+            if aws s3api head-object --bucket "$STATE_BUCKET" --key "$BOOTSTRAP_KEY" >/dev/null 2>&1; then
+              echo "mode=remote" >> "$GITHUB_OUTPUT"; echo "State bucket + bootstrap state exist"
+            else
+              echo "::error::Bucket $STATE_BUCKET exists but has no $BOOTSTRAP_KEY (created outside this workflow). Import it: docs/STATE.md scenario 9."
+              exit 1
+            fi
+          else
+            echo "mode=first" >> "$GITHUB_OUTPUT"; echo "First run: bucket does not exist yet"
+          fi
+
+      - name: init
+        env:
+          MODE: ${{ steps.mode.outputs.mode }}
+        run: |
+          # first run: no bucket to hold the state yet -> local state for now
+          [ "$MODE" = first ] && mv backend.tf backend.tf.off
+          terraform init
+
+      - name: plan
+        run: |
+          set -o pipefail
+          terraform plan -out=tfplan -no-color | tee plan.txt
+          {
+            echo "### bootstrap plan"
+            echo '```'
+            grep -E '^(Plan:|No changes)' plan.txt || echo "see log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: apply
+        if: inputs.apply
+        run: terraform apply -no-color tfplan
+
+      - name: Move bootstrap state into the bucket (first run)
+        if: inputs.apply && steps.mode.outputs.mode == 'first'
+        run: |
+          mv backend.tf.off backend.tf
+          terraform init -migrate-state -force-copy
+          rm -f terraform.tfstate terraform.tfstate.backup
+          aws s3api head-object --bucket "$STATE_BUCKET" --key "$BOOTSTRAP_KEY" >/dev/null
+          echo "Bootstrap state now at s3://$STATE_BUCKET/$BOOTSTRAP_KEY"
+
+      - name: Next steps
+        if: inputs.apply
+        run: |
+          PLAN_ROLE=$(terraform output -raw github_plan_role_arn)
+          DEPLOY_ROLE=$(terraform output -raw github_deploy_role_arn)
+          {
+            echo "### Bootstrap done"
+            echo "| GitHub variable | value |"
+            echo "|---|---|"
+            echo "| AWS_PLAN_ROLE_ARN | \`$PLAN_ROLE\` |"
+            echo "| AWS_DEPLOY_ROLE_ARN | \`$DEPLOY_ROLE\` |"
+            echo
+            echo "1. Add both as repository variables (Settings -> Secrets and variables -> Actions -> Variables)."
+            echo "2. **Delete the access key** in IAM and the 2 secrets of environment aws-bootstrap."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # read-only: old resources from before the 2026-12-04 rename are in no state
+      - name: Leftover stock-* resources (report only)
+        if: always() && steps.mode.outcome == 'success'
+        run: |
+          {
+            echo "### Leftover resources (pre-rename, delete by hand: docs/STATE.md scenario 3)"
+            echo '```'
+            echo "DMS instances (cost money):"
+            aws dms describe-replication-instances --query 'ReplicationInstances[].[ReplicationInstanceIdentifier,ReplicationInstanceStatus]' --output text 2>&1 || true
+            echo "S3 buckets:"
+            aws s3api list-buckets --query 'Buckets[].Name' --output text | tr '\t' '\n' | grep -E 'stock|toutoring|unique12345' || echo "  none"
+            echo "Glue databases:"
+            aws glue get-databases --query 'DatabaseList[].Name' --output text | tr '\t' '\n' | grep '^stock' || echo "  none"
+            echo "Lambda functions:"
+            aws lambda list-functions --query 'Functions[].FunctionName' --output text | tr '\t' '\n' | grep '^stock' || echo "  none"
+            echo "Athena workgroups:"
+            aws athena list-work-groups --query 'WorkGroups[].Name' --output text | tr '\t' '\n' | grep '^stock' || echo "  none"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove local plan
+        if: always()
+        run: rm -f tfplan

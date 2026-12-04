@@ -10,8 +10,9 @@
 #
 # Why a separate root: the main root cannot own the bucket its own state
 # lives in (terraform destroy would delete the state while writing it).
-# This root keeps a LOCAL state (git-ignored). If it is lost, nothing breaks:
-# re-import the bucket (see docs/STATE.md).
+# Its own state is moved INTO the bucket after the first apply
+# (backend.tf, key bootstrap/terraform.tfstate). Normally applied by
+# .github/workflows/bootstrap.yml (one-time access keys, then OIDC everywhere).
 # =============================================================
 
 terraform {

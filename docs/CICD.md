@@ -80,16 +80,32 @@ re-run CI.
 
 ## One-time setup (CD fails fast and the CI plan is skipped until it is done)
 
-1. **Bootstrap** (DevPod, admin credentials):
-   `cd bootstrap && terraform init && terraform plan -out tfplan && terraform apply tfplan`.
-   This creates the state bucket, the OIDC provider, and the roles
-   `tutoring-github-plan` and `tutoring-github-deploy`.
-2. **Main root on the new backend:** `terraform init -reconfigure` (the local
-   state is empty). Before the first apply, remove the old `stock-*`
-   resources: [STATE.md scenario 3](STATE.md#3-resources-exist-in-aws-but-not-in-the-state).
+Order: Bootstrap workflow → GitHub variables/secret/environment → push to main (CI makes the first plan) → CD.
+
+1. **Bootstrap from GitHub** (no local AWS credentials needed):
+   1. IAM console → Users → create `github-bootstrap` → attach `AdministratorAccess`
+      → Security credentials → **Create access key** (use case: "Application
+      running outside AWS").
+   2. GitHub → Settings → Environments → **New environment `aws-bootstrap`** →
+      Required reviewers: you → **Environment secrets** `AWS_ACCESS_KEY_ID`,
+      `AWS_SECRET_ACCESS_KEY`. These are environment secrets, not repo secrets,
+      so only this approved job can read them.
+   3. Actions → **Bootstrap** → Run with `apply = false` → approve → read the plan
+      (`Plan: 11 to add`) and the leftover `stock-*` report.
+   4. Run again with `apply = true` → approve. It creates the bucket and roles
+      and moves its own state into `s3://tutoring-tfstate-yh-1345/bootstrap/terraform.tfstate`.
+      The job summary lists the 2 role ARNs.
+   5. **Delete the access key** (IAM → user → Security credentials → Delete,
+      or delete the whole user) and the 2 environment secrets. From then on,
+      everything uses OIDC.
+   - The alternative is the DevPod, with your own credentials: see
+     [STATE.md scenario 1](STATE.md#1-first-setup-once-per-aws-account).
+2. **DevPod on the new backend** (only if you also run Terraform locally):
+   `terraform init -reconfigure` (the old local state is empty). Before the
+   first apply, remove the old `stock-*` resources reported by Bootstrap: [STATE.md scenario 3](STATE.md#3-resources-exist-in-aws-but-not-in-the-state).
 3. **GitHub** (Settings → Secrets and variables → Actions):
-   - variables: `AWS_PLAN_ROLE_ARN` and `AWS_DEPLOY_ROLE_ARN`
-     (`terraform -chdir=bootstrap output`), plus `SOURCE_HOST` and `SOURCE_PORT`
+   - variables: `AWS_PLAN_ROLE_ARN` and `AWS_DEPLOY_ROLE_ARN` (from the
+     Bootstrap run summary), plus `SOURCE_HOST` and `SOURCE_PORT`
      (the Pinggy address; update it when the tunnel restarts, e.g.
      `gh variable set SOURCE_PORT --body 12345`)
    - secret: `TF_VAR_DATABASE_PASSWORD`

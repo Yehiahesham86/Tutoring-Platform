@@ -1,0 +1,29 @@
+model Model
+	culture: en-US
+	defaultPowerBIDataSourceVersion: powerBI_V3
+	sourceQueryCulture: en-US
+	valueFilterBehavior: independent
+	dataAccessOptions
+		legacyRedirects
+		returnErrorValuesAsNull
+
+annotation __PBI_TimeIntelligenceEnabled = 1
+
+annotation PBI_QueryOrder = ["gold_cancellation_rates","gold_net_revenue_per_student","gold_referral_funnel","gold_teacher_utilization_weekly"]
+
+annotation PBI_ProTooling = ["MCP-PBIModeling","DevMode"]
+
+ref table gold_cancellation_rates
+ref table DateTableTemplate_f3f8b8bc-e374-4b52-9028-cf99fe1a2a4d
+ref table LocalDateTable_f676b115-7172-49ab-ab1c-37651653a929
+ref table gold_net_revenue_per_student
+ref table gold_referral_funnel
+ref table LocalDateTable_7c328ad9-71e0-4b78-917a-79c380b184c9
+ref table gold_teacher_utilization_weekly
+ref table LocalDateTable_042f74e9-e364-46f3-8d3a-46a2eaedcf65
+ref table Teachers
+ref table Calendar
+ref table _Measures
+
+ref cultureInfo en-US
+

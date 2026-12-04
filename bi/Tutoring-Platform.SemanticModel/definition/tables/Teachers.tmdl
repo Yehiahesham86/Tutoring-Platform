@@ -1,0 +1,26 @@
+table Teachers
+	lineageTag: e4867ddc-df20-4db8-b4a7-0cbed996662c
+
+	column teacher_id
+		formatString: 0
+		lineageTag: d3f32e4c-889d-485c-b298-7f2b5ecac5ce
+		summarizeBy: none
+		isNameInferred
+		sourceColumn: [teacher_id]
+
+	column teacher_name
+		lineageTag: 41edbb95-c71a-458a-ba21-f7359688af2d
+		isNameInferred
+		sourceColumn: [teacher_name]
+
+	partition Teachers = calculated
+		mode: import
+		source =
+				DISTINCT (
+				    SELECTCOLUMNS (
+				        gold_teacher_utilization_weekly,
+				        "teacher_id", gold_teacher_utilization_weekly[teacher_id],
+				        "teacher_name", COALESCE ( gold_teacher_utilization_weekly[teacher_name], "Unknown (" & gold_teacher_utilization_weekly[teacher_id] & ")" )
+				    )
+				)
+

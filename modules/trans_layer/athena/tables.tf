@@ -2,7 +2,7 @@
 # Tutoring tables: Bronze Iceberg DDL, one per table.
 # Raw tables are NOT created here: catalog_manager owns them (reads the real
 # schema of the newest DMS parquet file).
-# Columns copied from source-stock-data-pipeline/sql/01_schema.sql.
+# Columns copied from Tutoring-Platform-source/sql/01_schema.sql.
 #
 # Types = what DMS writes to parquet (checked with pyarrow 2026-11-17):
 #   BIGINT -> bigint, SMALLINT -> smallint, NUMERIC(p,s) -> decimal(p,s),

@@ -1,0 +1,121 @@
+# CD: manual only (Actions tab -> "CD - Terraform" -> Run workflow).
+#
+#   plan   always: terraform plan against the S3 state backend, AWS via OIDC
+#   apply  only when the "apply" input is true AND a reviewer approves the
+#          `aws-prod` environment. It re-plans and applies that saved plan
+#          (never -auto-approve on an unreviewed plan, plan files never uploaded:
+#          they hold the DB password).
+#
+# Not usable until the one-time setup in docs/CICD.md is done:
+#   repo variables  AWS_DEPLOY_ROLE_ARN, TF_STATE_BUCKET, TF_STATE_LOCK_TABLE (optional)
+#   repo secret     TF_VAR_DATABASE_PASSWORD
+#   environment     aws-prod with a required reviewer
+# The source DB is reached through a Pinggy tunnel whose host/port change every
+# session, so they are inputs here, not stored values.
+name: CD - Terraform
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_host:
+        description: Pinggy host of the source Postgres (xxxx.a.free.pinggy.link)
+        required: true
+      source_port:
+        description: Pinggy port of the source Postgres
+        required: true
+      apply:
+        description: Apply after plan (needs approval of the aws-prod environment)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write   # OIDC token for AWS, no long-lived keys in GitHub
+
+concurrency:
+  group: terraform-aws   # one plan/apply at a time against the same state
+  cancel-in-progress: false
+
+env:
+  TF_VERSION: 1.13.4
+  AWS_REGION: us-east-1
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  TF_VAR_source_host: ${{ inputs.source_host }}
+  TF_VAR_source_port: ${{ inputs.source_port }}
+  TF_VAR_database_password: ${{ secrets.TF_VAR_DATABASE_PASSWORD }}
+
+jobs:
+  plan:
+    name: terraform plan
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check one-time setup
+        env:
+          ROLE: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          PW: ${{ secrets.TF_VAR_DATABASE_PASSWORD }}
+        run: |
+          missing=""
+          [ -n "$ROLE" ]   || missing="$missing AWS_DEPLOY_ROLE_ARN(var)"
+          [ -n "$BUCKET" ] || missing="$missing TF_STATE_BUCKET(var)"
+          [ -n "$PW" ]     || missing="$missing TF_VAR_DATABASE_PASSWORD(secret)"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing:$missing. See docs/CICD.md."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+      - name: init (S3 backend)
+        uses: ./.github/actions/tf-init
+        with:
+          bucket: ${{ vars.TF_STATE_BUCKET }}
+          lock_table: ${{ vars.TF_STATE_LOCK_TABLE }}
+          region: ${{ env.AWS_REGION }}
+      - name: plan
+        run: terraform plan -out=tfplan -no-color | tee plan.txt
+      - name: Plan summary
+        run: |
+          {
+            echo '### terraform plan'
+            echo '```'
+            grep -E '^(Plan:|No changes)' plan.txt || echo "see job log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  apply:
+    name: terraform apply
+    needs: plan
+    if: inputs.apply
+    runs-on: ubuntu-24.04
+    environment: aws-prod   # required reviewer = manual gate
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+      - name: init (S3 backend)
+        uses: ./.github/actions/tf-init
+        with:
+          bucket: ${{ vars.TF_STATE_BUCKET }}
+          lock_table: ${{ vars.TF_STATE_LOCK_TABLE }}
+          region: ${{ env.AWS_REGION }}
+      # Re-plan in this job: the reviewed plan file is not shared between jobs
+      # (it contains the DB password). The state lock + concurrency group make
+      # this plan match the one reviewed unless AWS drifted in between.
+      - name: plan
+        run: terraform plan -out=tfplan -no-color
+      - name: apply saved plan
+        run: terraform apply -no-color tfplan
+      - name: Reminder
+        run: echo "::notice::DMS task is created stopped. Start it by hand (docs/RUNBOOK.md)."

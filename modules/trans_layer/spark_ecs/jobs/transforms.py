@@ -22,7 +22,7 @@ from pyspark.sql import functions as F
 # Table config
 # ----------------------------------------------------------------------------
 
-# Primary key per source table (from source-stock-data-pipeline/sql/01_schema.sql)
+# Primary key per source table (from Tutoring-Platform-source/sql/01_schema.sql)
 PRIMARY_KEYS = {
     "teachers": "teacher_id",
     "students": "student_id",

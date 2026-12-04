@@ -14,3 +14,11 @@ target/
 dbt_packages/
 logs/
 .user.yml
+# Python bytecode
+__pycache__/
+*.pyc
+# Power BI: per-user settings (DPAPI-encrypted bindings) and the data cache
+**/.pbi/localSettings.json
+**/.pbi/cache.abf
+# written by .github/actions/tf-init in CD only
+backend_ci.tf

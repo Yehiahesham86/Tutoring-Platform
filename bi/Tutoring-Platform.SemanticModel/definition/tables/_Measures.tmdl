@@ -1,0 +1,108 @@
+/// Holds the dashboard measures
+table _Measures
+	lineageTag: 9626ec1e-f495-4b6a-b7c9-eb36fd2a1b68
+
+	measure 'Booked Classes' = SUM ( gold_teacher_utilization_weekly[booked_classes] )
+		formatString: #,0
+		displayFolder: Classes
+		lineageTag: e27154b7-859a-4617-ab16-01ac0f9b1754
+
+	measure 'Completed Classes' = SUM ( gold_teacher_utilization_weekly[completed_classes] )
+		formatString: #,0
+		displayFolder: Classes
+		lineageTag: 51de9be3-49ec-4eba-ac8d-4372197e9c98
+
+	measure 'Completed Hours' = DIVIDE ( SUM ( gold_teacher_utilization_weekly[completed_minutes] ), 60 )
+		formatString: #,0.0
+		displayFolder: Classes
+		lineageTag: 8f4c7125-18ea-4fce-9dd7-d0b9bc5102b3
+
+	measure 'Utilization %' = DIVIDE ( [Completed Classes], [Booked Classes] )
+		formatString: 0.0%
+		displayFolder: Classes
+		lineageTag: cf88da5a-32bd-42c7-8bfe-8a3c66e15aa2
+
+	measure 'Lost Classes' = SUM ( gold_cancellation_rates[lost_classes] )
+		formatString: #,0
+		displayFolder: Cancellations
+		lineageTag: d95f27d8-fd94-4df9-8b4e-4a1381b91645
+
+	measure 'Cancellation %' = DIVIDE ( [Lost Classes], [Booked Classes] )
+		formatString: 0.0%
+		displayFolder: Cancellations
+		lineageTag: 5bc95607-aa36-4bd6-8edd-068318e00176
+
+	measure 'No-show %' = DIVIDE ( CALCULATE ( [Lost Classes], gold_cancellation_rates[outcome] = "no_show" ), [Booked Classes] )
+		formatString: 0.0%
+		displayFolder: Cancellations
+		lineageTag: 05f80668-5ea3-4e85-9ac5-ac12a7f5a7d2
+
+	measure 'Net Revenue' = SUM ( gold_net_revenue_per_student[net_revenue] )
+		formatString: \$#,0.00;-\$#,0.00;\$#,0.00
+		displayFolder: Revenue
+		lineageTag: 76adbd21-9928-4583-ad81-217d9d562642
+
+	measure 'Gross Revenue' = SUM ( gold_net_revenue_per_student[purchase_amount] )
+		formatString: \$#,0.00;-\$#,0.00;\$#,0.00
+		displayFolder: Revenue
+		lineageTag: 2553783a-db08-4347-bcb1-468d17ed0cae
+
+	measure Refunds = SUM ( gold_net_revenue_per_student[refund_amount] )
+		formatString: \$#,0.00;-\$#,0.00;\$#,0.00
+		displayFolder: Revenue
+		lineageTag: cb58c4ea-4ebc-4a3e-b54a-3bb94af185f9
+
+	measure 'Refund %' = DIVIDE ( [Refunds], [Gross Revenue] )
+		formatString: 0.0%
+		displayFolder: Revenue
+		lineageTag: 2f3a611f-13c5-4bc0-8931-1ebc38cf914e
+
+	measure 'Paying Students' = CALCULATE ( COUNTROWS ( gold_net_revenue_per_student ), gold_net_revenue_per_student[purchase_count] > 0 )
+		formatString: #,0
+		displayFolder: Revenue
+		lineageTag: c724c23f-15b2-4ca6-9f29-35570dfb1436
+
+	measure 'Avg Revenue / Payer' = DIVIDE ( [Net Revenue], [Paying Students] )
+		formatString: \$#,0.00;-\$#,0.00;\$#,0.00
+		displayFolder: Revenue
+		lineageTag: 77e82808-9e97-4320-a7be-5a4e02e8c3b9
+
+	measure Invited = SUM ( gold_referral_funnel[invited] )
+		formatString: #,0
+		displayFolder: Referrals
+		lineageTag: da0e6414-5bdb-4d51-b1a6-f498ab297f54
+
+	measure 'Reached Trial' = SUM ( gold_referral_funnel[reached_trial] )
+		formatString: #,0
+		displayFolder: Referrals
+		lineageTag: f914c005-8f4d-4ad1-ac4a-45673996acc1
+
+	measure Converted = SUM ( gold_referral_funnel[converted] )
+		formatString: #,0
+		displayFolder: Referrals
+		lineageTag: d6574e36-30fa-4cc0-a3fb-ffe129829c7e
+
+	measure 'Trial %' = DIVIDE ( [Reached Trial], [Invited] )
+		formatString: 0.0%
+		displayFolder: Referrals
+		lineageTag: d0203329-b831-4321-9727-c4de1f815ec6
+
+	measure 'Conversion %' = DIVIDE ( [Converted], [Invited] )
+		formatString: 0.0%
+		displayFolder: Referrals
+		lineageTag: 6acaea4d-c6ea-4166-bc72-51cd15034422
+
+	measure 'Cancellation % Color' = IF ( [Cancellation %] > 0.2, "#F4C7C3" )
+		displayFolder: Formatting
+		lineageTag: 3f54c910-505c-4b0c-a513-95ced938aa54
+
+	column x
+		isHidden
+		lineageTag: c54c64eb-5c77-4db6-bde3-fb6eb824dfd0
+		isNameInferred
+		sourceColumn: [x]
+
+	partition _Measures = calculated
+		mode: import
+		source = ROW ( "x", BLANK () )
+

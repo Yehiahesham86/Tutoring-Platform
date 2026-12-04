@@ -1,0 +1,95 @@
+table gold_cancellation_rates
+	lineageTag: dcfbb740-e1fe-4f6c-a819-e1a9b83625c9
+
+	column teacher_id
+		dataType: int64
+		formatString: 0
+		lineageTag: 363960a1-9a76-4e6d-ad01-40006fbc7a9f
+		summarizeBy: none
+		sourceColumn: teacher_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column week_start
+		dataType: dateTime
+		formatString: Long Date
+		lineageTag: a1ba793d-c28f-4ad8-af5f-7b9202787ec8
+		summarizeBy: none
+		sourceColumn: week_start
+
+		variation Variation
+			isDefault
+			relationship: cda110a8-a978-4ea0-9c23-46c0380dc791
+			defaultHierarchy: LocalDateTable_f676b115-7172-49ab-ab1c-37651653a929.'Date Hierarchy'
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation UnderlyingDateTimeDataType = Date
+
+	column reason
+		dataType: string
+		lineageTag: f8734086-c6aa-416d-b93c-6755d1c4b0d0
+		summarizeBy: none
+		sourceColumn: reason
+
+		annotation SummarizationSetBy = Automatic
+
+	column outcome
+		dataType: string
+		lineageTag: ac45fb08-dc02-4e2d-b8b5-3e50d32d473b
+		summarizeBy: none
+		sourceColumn: outcome
+
+		annotation SummarizationSetBy = Automatic
+
+	column lost_classes
+		dataType: int64
+		formatString: 0
+		lineageTag: d18c8a85-3fdc-4c46-92f7-f2f804f3975b
+		summarizeBy: sum
+		sourceColumn: lost_classes
+
+		annotation SummarizationSetBy = Automatic
+
+	column hard_deleted_classes
+		dataType: int64
+		formatString: 0
+		lineageTag: c73c34a1-623b-45a0-b8fd-8275fa811840
+		summarizeBy: sum
+		sourceColumn: hard_deleted_classes
+
+		annotation SummarizationSetBy = Automatic
+
+	column booked_classes
+		dataType: int64
+		formatString: 0
+		lineageTag: 3c338649-9641-41b0-9562-eb1288b2f110
+		summarizeBy: sum
+		sourceColumn: booked_classes
+
+		annotation SummarizationSetBy = Automatic
+
+	column rate
+		dataType: double
+		formatString: 0.0%
+		lineageTag: 7787e4bf-9ce4-4456-846d-84e634823873
+		summarizeBy: none
+		sourceColumn: rate
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	partition gold_cancellation_rates = m
+		mode: import
+		source =
+				let
+				  Source = AmazonAthena.Databases("Simba Athena", null, []),
+				  #"Navigation 1" = Source{[Name = "AwsDataCatalog", Kind = "Database"]}[Data],
+				  #"Navigation 2" = #"Navigation 1"{[Name = "stock_gold", Kind = "Schema"]}[Data],
+				  #"Navigation 3" = #"Navigation 2"{[Name = "gold_cancellation_rates", Kind = "Table"]}[Data]
+				in
+				  #"Navigation 3"
+
+	annotation PBI_ResultType = Table
+

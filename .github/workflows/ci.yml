@@ -1,0 +1,133 @@
+# CI: runs on every push and pull request. Never touches AWS (no credentials here).
+#   terraform  fmt + validate (backend off, providers downloaded only)
+#   spark      pytest for the Bronze -> Silver transforms, incl. real Iceberg MERGE tests
+#   dbt        dbt parse (offline: models, tests, sources, refs compile)
+#   images     docker build of the 3 images Terraform pushes to ECR (no push)
+#   secrets    gitleaks over the full history
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TF_VERSION: 1.13.4
+  PYTHON_VERSION: "3.11"
+  PYSPARK_VERSION: 3.5.4
+  ICEBERG_VERSION: 1.6.1
+
+jobs:
+  terraform:
+    name: Terraform fmt + validate
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+      - name: fmt
+        run: terraform fmt -check -recursive -diff
+      - name: init (no backend)
+        run: terraform init -backend=false -input=false
+      - name: validate
+        run: terraform validate
+
+  spark-tests:
+    name: Spark transforms (pytest)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: modules/trans_layer/spark_ecs/jobs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: modules/trans_layer/spark_ecs/jobs/requirements-dev.txt
+      - name: Install PySpark (same version as the job image)
+        run: pip install pyspark==${PYSPARK_VERSION} -r requirements-dev.txt
+      - name: Download Iceberg runtime (same version as the job image)
+        run: |
+          JAR="iceberg-spark-runtime-3.5_2.12-${ICEBERG_VERSION}.jar"
+          curl -fsSL -o "$RUNNER_TEMP/$JAR" \
+            "https://repo1.maven.org/maven2/org/apache/iceberg/iceberg-spark-runtime-3.5_2.12/${ICEBERG_VERSION}/$JAR"
+          echo "ICEBERG_JAR=$RUNNER_TEMP/$JAR" >> "$GITHUB_ENV"
+      - name: pytest
+        run: python -m pytest -q tests
+
+  dbt-parse:
+    name: dbt parse (Gold)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: modules/trans_layer/dbt_gold/dbt
+    # profiles.yml reads everything from env vars; dummy values are enough,
+    # dbt parse does not open a connection to Athena.
+    env:
+      DBT_PROFILES_DIR: .
+      AWS_REGION: us-east-1
+      ATHENA_WORKGROUP: ci-dummy
+      ATHENA_RESULTS_LOCATION: s3://ci-dummy/athena/
+      GOLD_DATA_DIR: s3://ci-dummy/gold/
+      GOLD_SCHEMA: stock_gold
+      SILVER_SCHEMA: stock_silver
+      BRONZE_SCHEMA: stock_bronze
+      DBT_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: modules/trans_layer/dbt_gold/dbt/requirements.txt
+      - run: pip install -r requirements.txt
+      - run: dbt parse --target aws
+
+  images:
+    name: Build image (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: spark-bronze-to-silver
+            context: modules/trans_layer/spark_ecs/jobs
+          - name: dbt-silver-to-gold
+            context: modules/trans_layer/dbt_gold/dbt
+          - name: catalog-manager
+            context: modules/trans_layer/lambda_trans/catalog_manager
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          platforms: linux/amd64
+          push: false
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+  secrets:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,11 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "SemanticModel",
+    "displayName": "Tutoring-Platform"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "4280ce75-1cd2-44a1-a3b3-003812d542e6"
+  }
+}

@@ -1,0 +1,114 @@
+table gold_teacher_utilization_weekly
+	lineageTag: 4e0762ea-648d-400f-82a5-39d3dec84325
+
+	column teacher_id
+		dataType: int64
+		formatString: 0
+		lineageTag: f5bed951-c0e0-4df5-a8f8-e31e5cf2a9b8
+		summarizeBy: none
+		sourceColumn: teacher_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column teacher_name
+		dataType: string
+		lineageTag: dd59464b-7be6-48bc-9efb-7563ccfff72e
+		summarizeBy: none
+		sourceColumn: teacher_name
+
+		annotation SummarizationSetBy = Automatic
+
+	column week_start
+		dataType: dateTime
+		formatString: Long Date
+		lineageTag: 6fb8d449-0348-4e2e-a042-c858e9f48c68
+		summarizeBy: none
+		sourceColumn: week_start
+
+		variation Variation
+			isDefault
+			relationship: 41d5e719-bd77-4f67-95cb-aaa4665dde3f
+			defaultHierarchy: LocalDateTable_042f74e9-e364-46f3-8d3a-46a2eaedcf65.'Date Hierarchy'
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation UnderlyingDateTimeDataType = Date
+
+	column booked_classes
+		dataType: int64
+		formatString: 0
+		lineageTag: 1af0244c-1ba1-4b01-a380-ff1f6602e9d7
+		summarizeBy: sum
+		sourceColumn: booked_classes
+
+		annotation SummarizationSetBy = Automatic
+
+	column completed_classes
+		dataType: int64
+		formatString: 0
+		lineageTag: eeac463a-4050-4ebe-91aa-de3509f726f3
+		summarizeBy: sum
+		sourceColumn: completed_classes
+
+		annotation SummarizationSetBy = Automatic
+
+	column cancelled_classes
+		dataType: int64
+		formatString: 0
+		lineageTag: ecaf44a0-418a-4075-a52e-090fb8c654b3
+		summarizeBy: sum
+		sourceColumn: cancelled_classes
+
+		annotation SummarizationSetBy = Automatic
+
+	column no_show_classes
+		dataType: int64
+		formatString: 0
+		lineageTag: d3c73bcc-8595-48ca-9e9c-e8b47b663fda
+		summarizeBy: sum
+		sourceColumn: no_show_classes
+
+		annotation SummarizationSetBy = Automatic
+
+	column open_classes
+		dataType: int64
+		formatString: 0
+		lineageTag: a8e0652b-43a2-4d07-a3c9-a6c3d7b6b14e
+		summarizeBy: sum
+		sourceColumn: open_classes
+
+		annotation SummarizationSetBy = Automatic
+
+	column completed_minutes
+		dataType: int64
+		formatString: 0
+		lineageTag: 3d97a0d2-b1c1-4f81-99ed-8a10bffbf7ea
+		summarizeBy: sum
+		sourceColumn: completed_minutes
+
+		annotation SummarizationSetBy = Automatic
+
+	column utilization_rate
+		dataType: double
+		formatString: 0.0%
+		lineageTag: 158a8633-f138-4fb5-a00c-15668e61ec18
+		summarizeBy: none
+		sourceColumn: utilization_rate
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	partition gold_teacher_utilization_weekly = m
+		mode: import
+		source =
+				let
+				  Source = AmazonAthena.Databases("Simba Athena", null, []),
+				  #"Navigation 1" = Source{[Name = "AwsDataCatalog", Kind = "Database"]}[Data],
+				  #"Navigation 2" = #"Navigation 1"{[Name = "stock_gold", Kind = "Schema"]}[Data],
+				  #"Navigation 3" = #"Navigation 2"{[Name = "gold_teacher_utilization_weekly", Kind = "Table"]}[Data]
+				in
+				  #"Navigation 3"
+
+	annotation PBI_ResultType = Table
+

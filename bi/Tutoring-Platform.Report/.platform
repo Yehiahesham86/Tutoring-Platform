@@ -1,0 +1,11 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "Report",
+    "displayName": "Tutoring-Platform"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "082eb712-4618-4f47-8665-ce73a438ce14"
+  }
+}

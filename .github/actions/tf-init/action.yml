@@ -1,0 +1,44 @@
+# terraform init against the S3 backend WITHOUT changing the repo's Terraform:
+# the root module has no backend block (local runs from the DevPod keep working),
+# so CI writes one into a git-ignored file before init.
+name: tf-init
+description: terraform init with an S3 backend added at run time
+inputs:
+  bucket:
+    description: S3 bucket that holds the state
+    required: true
+  lock_table:
+    description: Optional DynamoDB lock table (empty = S3 native lockfile)
+    required: false
+    default: ""
+  region:
+    required: true
+  key:
+    required: false
+    default: tutoring-platform/terraform.tfstate
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        BUCKET: ${{ inputs.bucket }}
+        KEY: ${{ inputs.key }}
+        REGION: ${{ inputs.region }}
+        LOCK_TABLE: ${{ inputs.lock_table }}
+      run: |
+        cat > backend_ci.tf <<'EOF'
+        terraform {
+          backend "s3" {}
+        }
+        EOF
+        args=(-input=false
+              -backend-config="bucket=$BUCKET"
+              -backend-config="key=$KEY"
+              -backend-config="region=$REGION"
+              -backend-config="encrypt=true")
+        if [ -n "$LOCK_TABLE" ]; then
+          args+=(-backend-config="dynamodb_table=$LOCK_TABLE")
+        else
+          args+=(-backend-config="use_lockfile=true")
+        fi
+        terraform init "${args[@]}"

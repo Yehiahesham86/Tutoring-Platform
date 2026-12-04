@@ -1,0 +1,116 @@
+table gold_referral_funnel
+	lineageTag: 53919781-2833-4248-b986-70a720424fc1
+
+	column referrer_id
+		dataType: int64
+		formatString: 0
+		lineageTag: d5ba059d-175a-4fdb-b77d-574262baa52d
+		summarizeBy: none
+		sourceColumn: referrer_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column referrer_name
+		dataType: string
+		lineageTag: 73cca48a-ed24-438a-9e4d-89ae3cee98dd
+		summarizeBy: none
+		sourceColumn: referrer_name
+
+		annotation SummarizationSetBy = Automatic
+
+	column invite_month
+		dataType: dateTime
+		formatString: Long Date
+		lineageTag: 4456982c-ab85-4905-90b7-61e4e1d03275
+		summarizeBy: none
+		sourceColumn: invite_month
+
+		variation Variation
+			isDefault
+			relationship: 890efbb9-8b2b-485e-b9db-18503c91d050
+			defaultHierarchy: LocalDateTable_7c328ad9-71e0-4b78-917a-79c380b184c9.'Date Hierarchy'
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation UnderlyingDateTimeDataType = Date
+
+	column invited
+		dataType: int64
+		formatString: 0
+		lineageTag: a7cbd777-1df7-4c43-926d-a7edbd9e09b8
+		summarizeBy: sum
+		sourceColumn: invited
+
+		annotation SummarizationSetBy = Automatic
+
+	column reached_trial
+		dataType: int64
+		formatString: 0
+		lineageTag: ed9f0c61-ef28-4ada-afcd-329324214c08
+		summarizeBy: sum
+		sourceColumn: reached_trial
+
+		annotation SummarizationSetBy = Automatic
+
+	column converted
+		dataType: int64
+		formatString: 0
+		lineageTag: c4943986-c06b-49d1-80ce-3ad90213f16f
+		summarizeBy: sum
+		sourceColumn: converted
+
+		annotation SummarizationSetBy = Automatic
+
+	column expired
+		dataType: int64
+		formatString: 0
+		lineageTag: 3646b331-e1d9-4803-a284-d353a97dc728
+		summarizeBy: sum
+		sourceColumn: expired
+
+		annotation SummarizationSetBy = Automatic
+
+	column still_open
+		dataType: int64
+		formatString: 0
+		lineageTag: 9b29d74f-34f1-4bd4-96ac-bae6d8b0b2a2
+		summarizeBy: sum
+		sourceColumn: still_open
+
+		annotation SummarizationSetBy = Automatic
+
+	column trial_rate
+		dataType: double
+		formatString: 0.0%
+		lineageTag: b92e6ed3-1793-4ba5-92ad-b30ab5ebdacb
+		summarizeBy: none
+		sourceColumn: trial_rate
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column conversion_rate
+		dataType: double
+		formatString: 0.0%
+		lineageTag: b6a89fdc-fc84-4262-acf8-d6b240a4e1cb
+		summarizeBy: none
+		sourceColumn: conversion_rate
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	partition gold_referral_funnel = m
+		mode: import
+		source =
+				let
+				  Source = AmazonAthena.Databases("Simba Athena", null, []),
+				  #"Navigation 1" = Source{[Name = "AwsDataCatalog", Kind = "Database"]}[Data],
+				  #"Navigation 2" = #"Navigation 1"{[Name = "stock_gold", Kind = "Schema"]}[Data],
+				  #"Navigation 3" = #"Navigation 2"{[Name = "gold_referral_funnel", Kind = "Table"]}[Data]
+				in
+				  #"Navigation 3"
+
+	annotation PBI_ResultType = Table
+

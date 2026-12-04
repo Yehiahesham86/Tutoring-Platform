@@ -1,0 +1,123 @@
+table gold_net_revenue_per_student
+	lineageTag: cf89caa2-3be4-477c-acd1-dbc44c3cc7da
+
+	column student_id
+		dataType: int64
+		formatString: 0
+		lineageTag: 519a00fc-9330-4e8a-adcc-0855b70e9985
+		summarizeBy: none
+		sourceColumn: student_id
+
+		annotation SummarizationSetBy = Automatic
+
+	column student_name
+		dataType: string
+		isHidden
+		lineageTag: 2edd68c8-c875-486f-b0a7-5def98db1157
+		summarizeBy: none
+		sourceColumn: student_name
+
+		annotation SummarizationSetBy = Automatic
+
+	column plan
+		dataType: string
+		isHidden
+		lineageTag: 1e92ed99-101d-4038-b843-d12c63ccb3f8
+		summarizeBy: none
+		sourceColumn: plan
+
+		annotation SummarizationSetBy = Automatic
+
+	column status
+		dataType: string
+		isHidden
+		lineageTag: c23db98b-cc5a-4ed1-94e3-a34edb843888
+		summarizeBy: none
+		sourceColumn: status
+
+		annotation SummarizationSetBy = Automatic
+
+	column purchase_count
+		dataType: int64
+		formatString: 0
+		lineageTag: 0fff1e96-2253-4a8b-83e6-9edc1ce3c6aa
+		summarizeBy: sum
+		sourceColumn: purchase_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column purchase_amount
+		dataType: double
+		formatString: \$#,0.00;-\$#,0.00;\$#,0.00
+		lineageTag: 9b5a811b-d16c-42ee-9b9e-b3be3a641a46
+		summarizeBy: sum
+		sourceColumn: purchase_amount
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column refund_count
+		dataType: int64
+		formatString: 0
+		lineageTag: e6a0e101-0fce-42ec-8455-e09d6ec3f961
+		summarizeBy: sum
+		sourceColumn: refund_count
+
+		annotation SummarizationSetBy = Automatic
+
+	column refund_amount
+		dataType: double
+		formatString: \$#,0.00;-\$#,0.00;\$#,0.00
+		lineageTag: e90aa33f-a7db-4b17-8f1b-0ff17818977a
+		summarizeBy: sum
+		sourceColumn: refund_amount
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column net_revenue
+		dataType: double
+		formatString: \$#,0.00;-\$#,0.00;\$#,0.00
+		lineageTag: e385ab8a-8294-4b2f-90a6-c111a5fdfb43
+		summarizeBy: sum
+		sourceColumn: net_revenue
+
+		annotation SummarizationSetBy = Automatic
+
+		annotation PBI_FormatHint = {"isGeneralNumber":true}
+
+	column currency
+		dataType: string
+		lineageTag: 82915ab1-b27d-40c6-be61-c178ebc2632a
+		summarizeBy: none
+		sourceColumn: currency
+
+		annotation SummarizationSetBy = Automatic
+
+	column Student = COALESCE ( gold_net_revenue_per_student[student_name], "Unknown (" & gold_net_revenue_per_student[student_id] & ")" )
+		dataType: string
+		lineageTag: 4f6d092d-6189-497a-86ae-6675e2e33f74
+
+	column 'Student Plan' = COALESCE ( gold_net_revenue_per_student[plan], "Unknown" )
+		dataType: string
+		lineageTag: c49f3c7e-83ca-43cc-a1d0-cbcc3d0e5624
+
+	column 'Student Status' = COALESCE ( gold_net_revenue_per_student[status], "Unknown" )
+		dataType: string
+		lineageTag: 2f330254-0097-4378-99c6-949198b7578a
+
+	partition gold_net_revenue_per_student = m
+		mode: import
+		source =
+				let
+				  Source = AmazonAthena.Databases("Simba Athena", null, []),
+				  #"Navigation 1" = Source{[Name = "AwsDataCatalog", Kind = "Database"]}[Data],
+				  #"Navigation 2" = #"Navigation 1"{[Name = "stock_gold", Kind = "Schema"]}[Data],
+				  #"Navigation 3" = #"Navigation 2"{[Name = "gold_net_revenue_per_student", Kind = "Table"]}[Data]
+				in
+				  #"Navigation 3"
+
+	annotation PBI_ResultType = Table
+

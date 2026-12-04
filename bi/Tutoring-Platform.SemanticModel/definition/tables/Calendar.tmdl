@@ -1,0 +1,42 @@
+table Calendar
+	lineageTag: 509ca5a4-bb94-42c1-898e-c268a92d323e
+	dataCategory: Time
+
+	column Date
+		isKey
+		formatString: yyyy-mm-dd
+		lineageTag: 581bc15e-8a5b-4a58-9817-c497b5ef860e
+		isNameInferred
+		sourceColumn: [Date]
+
+	column Year
+		formatString: 0
+		lineageTag: da258d65-71ad-441b-9cf1-2fa4cccc4a01
+		summarizeBy: none
+		isNameInferred
+		sourceColumn: [Year]
+
+	column Month
+		lineageTag: a4789794-6ba1-4812-8535-25b3551b9113
+		isNameInferred
+		sourceColumn: [Month]
+
+	column 'Week Start'
+		formatString: yyyy-mm-dd
+		lineageTag: 2f918c94-dfe2-4005-bf9c-f23ab939ad68
+		isNameInferred
+		sourceColumn: [Week Start]
+
+	partition Calendar = calculated
+		mode: import
+		source =
+				VAR MinD = MIN ( MIN ( gold_teacher_utilization_weekly[week_start] ), MIN ( gold_referral_funnel[invite_month] ) )
+				VAR MaxD = MAX ( MAX ( gold_teacher_utilization_weekly[week_start] ), MAX ( gold_referral_funnel[invite_month] ) )
+				RETURN
+				ADDCOLUMNS (
+				    CALENDAR ( DATE ( YEAR ( MinD ), MONTH ( MinD ), 1 ), EOMONTH ( MaxD, 0 ) ),
+				    "Year", YEAR ( [Date] ),
+				    "Month", FORMAT ( [Date], "yyyy-MM" ),
+				    "Week Start", [Date] - WEEKDAY ( [Date], 3 )
+				)
+

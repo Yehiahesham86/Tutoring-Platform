@@ -1,0 +1,35 @@
+relationship cda110a8-a978-4ea0-9c23-46c0380dc791
+	joinOnDateBehavior: datePartOnly
+	fromColumn: gold_cancellation_rates.week_start
+	toColumn: LocalDateTable_f676b115-7172-49ab-ab1c-37651653a929.Date
+
+relationship 890efbb9-8b2b-485e-b9db-18503c91d050
+	joinOnDateBehavior: datePartOnly
+	fromColumn: gold_referral_funnel.invite_month
+	toColumn: LocalDateTable_7c328ad9-71e0-4b78-917a-79c380b184c9.Date
+
+relationship 41d5e719-bd77-4f67-95cb-aaa4665dde3f
+	joinOnDateBehavior: datePartOnly
+	fromColumn: gold_teacher_utilization_weekly.week_start
+	toColumn: LocalDateTable_042f74e9-e364-46f3-8d3a-46a2eaedcf65.Date
+
+relationship gold_teacher_utilization_weekly_teacher_id_Teachers_teacher_id
+	fromColumn: gold_teacher_utilization_weekly.teacher_id
+	toColumn: Teachers.teacher_id
+
+relationship gold_cancellation_rates_teacher_id_Teachers_teacher_id
+	fromColumn: gold_cancellation_rates.teacher_id
+	toColumn: Teachers.teacher_id
+
+relationship gold_teacher_utilization_weekly_week_start_Calendar_Date
+	fromColumn: gold_teacher_utilization_weekly.week_start
+	toColumn: Calendar.Date
+
+relationship gold_cancellation_rates_week_start_Calendar_Date
+	fromColumn: gold_cancellation_rates.week_start
+	toColumn: Calendar.Date
+
+relationship gold_referral_funnel_invite_month_Calendar_Date
+	fromColumn: gold_referral_funnel.invite_month
+	toColumn: Calendar.Date
+

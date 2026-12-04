@@ -1,7 +1,11 @@
 # CI/CD
 
 ```
-push / PR ──► CI ─ fmt+validate · pytest · dbt parse · docker build ×3 · gitleaks
+push to main ──► Bootstrap ─ plan of bootstrap/ (read-only role)
+                     │         changes? → apply, waits for aws-prod approval (deploy role)
+                     │ success              (no changes: done in ~1 min)
+                     ▼
+PR / success ──► CI ─ fmt+validate · pytest · dbt parse · docker build ×3 · gitleaks
                      │ all green
                      ▼
                terraform plan  (role tutoring-github-plan: READ-ONLY)
@@ -19,7 +23,22 @@ you: Run "CD - Terraform" (sha) ──► approve aws-prod ──► download th
      s3://…/deployments/latest.json    last successful deploy
 ```
 
-## CI (`ci.yml`): every push to `main`, every pull request, or run by hand
+## Bootstrap on push (`bootstrap.yml`, jobs `plan` + `apply`)
+Every push to `main` first plans `bootstrap/` (state bucket, OIDC roles) with the
+read-only role. When nothing changed, CI starts right after. When `bootstrap/`
+changed, job `apply` waits for the `aws-prod` approval and applies the saved plan
+with the deploy role. Then CI starts. No static keys are involved. The manual
+run (job `setup`, access keys of `aws-bootstrap`) is only for the first run or adopt.
+- Careful: here the deploy role changes its own trust policy. If a trust change
+  is wrong, CI and CD can no longer log in. Fix it in the IAM console.
+- If the Bootstrap state is missing in S3, the push run fails and CI doesn't run.
+  Run Bootstrap by hand with `adopt = true` (STATE.md scenario 9).
+
+## CI (`ci.yml`): after a successful Bootstrap run, every pull request, or by hand
+GitHub starts it with the `workflow_run` event. A failed or cancelled Bootstrap
+means no CI. In that case CI runs the file from `main` and checks out
+`workflow_run.head_sha`, the commit Bootstrap ran for. That commit is also the
+`<sha>` of the stored plan.
 
 | Job | What it checks | AWS |
 |---|---|---|
@@ -27,7 +46,7 @@ you: Run "CD - Terraform" (sha) ──► approve aws-prod ──► download th
 | Spark transforms (pytest) | the 15 tests on PySpark 3.5.4 + Java 17 + Iceberg 1.6.1 (same as the job image), including real Iceberg MERGE | none |
 | dbt parse (Gold) | Gold models, refs, sources and tests compile (dummy env, no Athena connection) | none |
 | Build image ×3 | the Spark, dbt and catalog_manager images build (no push) | none |
-| Secret scan | gitleaks over the pushed commits | none |
+| Secret scan | gitleaks CLI 8.21.2 (checksum verified). For PRs it scans the PR's commits; otherwise every file of the commit. It uses the CLI because gitleaks-action doesn't support `workflow_run` | none |
 | **Terraform plan** | real `terraform plan` against AWS + the S3 state, after all the checks above pass. Result in the job summary. **On main** the saved plan goes to `plans/<sha>/` | read-only role |
 
 - The plan job is **skipped** until the repo variable `AWS_ACCOUNT_ID` exists, and
@@ -70,6 +89,25 @@ Actions → **CD - Terraform** → Run workflow (from `main`). Optional input:
 The live state is written by the S3 backend itself during apply. The snapshot
 in `deployments/` is an extra copy per deploy. Versioning in the bucket also
 keeps every earlier version of the live state.
+
+### Destroy (`destroy.yml`, its own workflow)
+Destroy is a separate workflow, so a deploy can never become a destroy by
+choosing the wrong option. Actions → **Destroy - tear down the pipeline** → Run
+from `main` → confirm with exactly `destroy Tutoring-Platform`. One run, two jobs:
+
+1. **destroy-plan** runs with the read-only plan role and needs no approval.
+   It runs `terraform plan -destroy`. The job summary lists every resource that
+   will be destroyed. The plan is stored at `plans/destroy-<run_id>/`.
+2. **destroy** waits for the `aws-prod` approval. **Read the summary of job 1
+   first.** Then it applies exactly that saved plan with the deploy role and
+   archives it to `deployments/<time>_destroy_<sha>/`. On success,
+   `latest.json` gets `"action":"destroy"`, so nothing is deployed.
+
+Not touched: the state bucket, the OIDC roles (`bootstrap/`) and the deploy
+history. Everything in the root is removed, including the buckets and their
+data (`force_destroy`), the ECR images and the DMS instance. It shares CD's
+concurrency group, so a destroy and an apply never run at the same time. To
+deploy again, run CI on `main` (every older stored plan is stale now), then CD.
 
 ### Why plan files never go to GitHub artifacts
 `tfplan` and the state hold the DB password in plain text. They stay in the

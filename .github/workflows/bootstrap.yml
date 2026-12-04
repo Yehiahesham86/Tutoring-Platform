@@ -1,17 +1,26 @@
-# Bootstrap: creates the Terraform state bucket + GitHub OIDC roles (bootstrap/).
-# Manual only (Actions -> "Bootstrap" -> Run workflow), run ONCE (or to change them).
+# Bootstrap: the Terraform state bucket + GitHub OIDC roles (bootstrap/).
+# First step of the chain:  push to main -> Bootstrap -> CI (on success) -> CD (manual)
 #
-# This is the only workflow that uses static AWS access keys: before it runs, no
-# OIDC role exists that CI/CD could assume. Keys are ENVIRONMENT secrets of
-# `aws-bootstrap` (required reviewer), so no other job can read them.
-# After a successful apply: delete the access key in IAM and the 2 secrets.
+# On every push to main (jobs plan + apply, OIDC, no static keys):
+#   plan   read-only plan role: plan of bootstrap/ against its state in S3.
+#          No changes -> done in ~1 min, CI starts.
+#   apply  ONLY if bootstrap/ changes: waits for aws-prod approval, deploy role
+#          applies exactly that saved plan, then CI starts.
+#          Careful: the deploy role here edits its OWN trust policy. A wrong
+#          trust change locks CI/CD out -> fix it in the IAM console.
 #
+# Manual run (job setup, Actions -> Bootstrap -> Run workflow): the one-time
+# first run / adopt, with static access keys of environment `aws-bootstrap`
+# (no OIDC role exists yet). Delete the key afterwards.
 #   first run   bucket missing  -> apply with local state -> migrate state into the bucket
+#   adopt       bucket exists, no bootstrap state -> import, apply, migrate
 #   later runs  bucket exists   -> state from s3://<bucket>/bootstrap/terraform.tfstate
 #   apply=false                 -> plan only (safe dry run)
 name: Bootstrap - state bucket + OIDC roles
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       apply:
@@ -29,6 +38,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write   # OIDC for the push jobs (plan / apply)
 
 concurrency:
   group: terraform-bootstrap
@@ -43,8 +53,117 @@ env:
   TF_INPUT: "false"
 
 jobs:
-  bootstrap:
-    name: bootstrap (plan / apply)
+  # ------------------------------------------------ on push: plan, apply if needed
+  plan:
+    name: bootstrap plan (read-only)
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: bootstrap
+    env:
+      ROLE_ARN: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/tutoring-github-plan
+    outputs:
+      changes: ${{ steps.plan.outputs.changes }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Bootstrap state must exist
+        run: |
+          aws s3api head-object --bucket "$STATE_BUCKET" --key "$BOOTSTRAP_KEY" >/dev/null 2>&1 \
+            || { echo "::error::No s3://$STATE_BUCKET/$BOOTSTRAP_KEY. Run Bootstrap by hand once (adopt = true if the bucket exists, docs/STATE.md scenario 9)."; exit 1; }
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: init
+        run: terraform init
+
+      - name: plan
+        id: plan
+        run: |
+          set +e
+          # -lock=false: the plan role may only lock the ROOT state; a plan changes nothing
+          terraform plan -lock=false -out=tfplan -no-color -detailed-exitcode > plan.txt 2>&1
+          code=$?
+          cat plan.txt
+          [ "$code" = 1 ] && exit 1
+          echo "changes=$([ "$code" = 2 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          {
+            echo "### bootstrap plan (${GITHUB_SHA::7})"
+            echo '```'
+            grep -E '^(Plan:|No changes)' plan.txt || echo "see job log"
+            echo '```'
+            [ "$code" = 2 ] && echo "Changes -> job **apply** waits for aws-prod approval. Read the plan first."
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+      - name: Store plan for apply
+        if: steps.plan.outputs.changes == 'true'
+        run: |
+          P="s3://${STATE_BUCKET}/plans/bootstrap-${GITHUB_SHA}"
+          aws s3 cp tfplan              "$P/tfplan"              --sse AES256
+          aws s3 cp plan.txt            "$P/plan.txt"            --sse AES256
+          aws s3 cp .terraform.lock.hcl "$P/.terraform.lock.hcl" --sse AES256
+
+      - name: Remove local plan
+        if: always()
+        working-directory: .
+        run: rm -f bootstrap/tfplan
+
+  apply:
+    name: bootstrap apply (approval)
+    needs: plan
+    if: needs.plan.outputs.changes == 'true'
+    runs-on: ubuntu-24.04
+    environment: aws-prod
+    defaults:
+      run:
+        working-directory: bootstrap
+    env:
+      ROLE_ARN: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/tutoring-github-deploy
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Download plan
+        run: |
+          P="s3://${STATE_BUCKET}/plans/bootstrap-${GITHUB_SHA}"
+          aws s3 cp "$P/tfplan" tfplan
+          aws s3 cp "$P/plan.txt" plan.txt
+          aws s3 cp "$P/.terraform.lock.hcl" .terraform.lock.hcl
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: init
+        run: terraform init -lockfile=readonly
+
+      - name: apply saved plan
+        run: terraform apply -no-color -lock-timeout=5m tfplan
+
+      - name: Remove local plan
+        if: always()
+        working-directory: .
+        run: rm -f bootstrap/tfplan
+
+  # ------------------------------------------------ manual: first run / adopt (static keys)
+  setup:
+    name: bootstrap setup (manual, access keys)
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     environment: aws-bootstrap
     defaults:

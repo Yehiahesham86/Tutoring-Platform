@@ -1,0 +1,179 @@
+# Destroy: tears the whole pipeline down (everything in the root module).
+# Separate from CD on purpose, so a deploy can never turn into a destroy by a
+# wrong dropdown choice. Manual only, from main, typed confirmation, approval.
+#
+#   job destroy-plan  read-only plan role, no approval: terraform plan -destroy,
+#                     job summary lists every resource, plan stored at
+#                     s3://<state>/plans/destroy-<run_id>/
+#   job destroy       waits for aws-prod approval -> READ THE PLAN FIRST.
+#                     Deploy role applies EXACTLY that saved destroy plan,
+#                     archives it to deployments/<time>_destroy_<sha>/.
+#
+# Stays: state bucket, OIDC roles (bootstrap/), deploy history.
+# Gone:  all data buckets WITH their data (force_destroy), Glue DBs, ECR images,
+#        Lambdas, ECS, Step Functions, schedule, VPC, DMS.
+# Deploy again: CI on main (older plans are stale now) -> CD.
+name: Destroy - tear down the pipeline
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type exactly  destroy Tutoring-Platform
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: terraform-aws   # same group as CD: never a destroy and an apply at once
+  cancel-in-progress: false
+
+env:
+  TF_VERSION: 1.13.4
+  AWS_REGION: us-east-1
+  STATE_BUCKET: tutoring-tfstate-yh-1345
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+
+jobs:
+  destroy-plan:
+    name: destroy plan (read-only, review it)
+    runs-on: ubuntu-24.04
+    env:
+      ROLE_ARN: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/tutoring-github-plan
+      # required root variables, even for a destroy plan (any value works)
+      TF_VAR_source_host: ${{ vars.SOURCE_HOST }}
+      TF_VAR_source_port: ${{ vars.SOURCE_PORT }}
+      TF_VAR_database_password: ${{ secrets.TF_VAR_DATABASE_PASSWORD }}
+    outputs:
+      plan_path: ${{ steps.store.outputs.plan_path }}
+    steps:
+      - name: Confirm
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          [ "$CONFIRM" = "destroy Tutoring-Platform" ] \
+            || { echo "::error::Confirmation must be exactly: destroy Tutoring-Platform"; exit 1; }
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Run Destroy from main."; exit 1; }
+          missing=""
+          [ -n "$TF_VAR_source_host" ] || missing="$missing variable SOURCE_HOST,"
+          [ -n "$TF_VAR_source_port" ] || missing="$missing variable SOURCE_PORT,"
+          [ -n "$TF_VAR_database_password" ] || missing="$missing secret TF_VAR_DATABASE_PASSWORD,"
+          [ -z "$missing" ] || { echo "::error::Not set in GitHub:${missing%,} (any value works for a destroy)."; exit 1; }
+
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: init
+        run: terraform init
+
+      - name: plan -destroy
+        run: |
+          set -o pipefail
+          terraform plan -destroy -out=tfplan -no-color -lock-timeout=5m 2>&1 | tee plan.txt
+          {
+            echo "### DESTROY plan (${GITHUB_SHA::7}): read before approving the next job"
+            echo '```'
+            grep -E '^(Plan:|No changes)' plan.txt || echo "see job log"
+            echo '```'
+            echo '<details><summary>resources that will be destroyed</summary>'
+            echo
+            echo '```'
+            grep -E '^  # .* will be destroyed' plan.txt | sed 's/ will be destroyed//' | head -300
+            echo '```'
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Store destroy plan
+        id: store
+        run: |
+          P="s3://${STATE_BUCKET}/plans/destroy-${GITHUB_RUN_ID}"
+          aws s3 cp tfplan              "$P/tfplan"              --sse AES256
+          aws s3 cp plan.txt            "$P/plan.txt"            --sse AES256
+          aws s3 cp .terraform.lock.hcl "$P/.terraform.lock.hcl" --sse AES256
+          git ls-files -z --others --ignored --exclude-standard -- '*.zip' \
+            | tar --null -czf build-artifacts.tar.gz -T -
+          aws s3 cp build-artifacts.tar.gz "$P/build-artifacts.tar.gz" --sse AES256
+          echo "plan_path=$P" >> "$GITHUB_OUTPUT"
+
+      - name: Remove local plan
+        if: always()
+        run: rm -f tfplan
+
+  destroy:
+    name: terraform destroy (saved plan)
+    needs: destroy-plan
+    runs-on: ubuntu-24.04
+    environment: aws-prod   # approval = after reading the destroy plan of job 1
+    env:
+      ROLE_ARN: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/tutoring-github-deploy
+      P: ${{ needs.destroy-plan.outputs.plan_path }}
+    steps:
+      - uses: actions/checkout@v4   # same commit as destroy-plan (github.sha)
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Download destroy plan
+        run: |
+          aws s3 cp "$P/tfplan" tfplan
+          aws s3 cp "$P/plan.txt" plan.txt
+          aws s3 cp "$P/.terraform.lock.hcl" .terraform.lock.hcl
+          aws s3 cp "$P/build-artifacts.tar.gz" build-artifacts.tar.gz
+          tar -xzf build-artifacts.tar.gz && rm build-artifacts.tar.gz
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: init (S3 backend, locked providers)
+        run: terraform init -lockfile=readonly
+
+      - name: apply destroy plan
+        id: destroy
+        run: |
+          set -o pipefail
+          terraform apply -no-color -lock-timeout=5m tfplan 2>&1 | tee apply.log
+
+      - name: Archive to S3
+        if: always() && steps.destroy.outcome != 'skipped'
+        env:
+          OUTCOME: ${{ steps.destroy.outcome }}
+        run: |
+          TS=$(date -u +%Y%m%dT%H%M%SZ)
+          D="s3://${STATE_BUCKET}/deployments/${TS}_destroy_${GITHUB_SHA}"
+          terraform state pull > terraform.tfstate || true
+          for f in tfplan plan.txt apply.log terraform.tfstate .terraform.lock.hcl; do
+            [ -s "$f" ] && aws s3 cp "$f" "$D/$f" --sse AES256
+          done
+          printf '{"sha":"%s","action":"destroy","outcome":"%s","deployed_at":"%s","run_id":"%s","actor":"%s","path":"%s"}\n' \
+            "$GITHUB_SHA" "$OUTCOME" "$(date -u +%FT%TZ)" "$GITHUB_RUN_ID" "$GITHUB_ACTOR" "$D" > deployment.json
+          aws s3 cp deployment.json "$D/deployment.json" --sse AES256
+          # after a successful destroy nothing is deployed: latest.json says so
+          if [ "$OUTCOME" = success ]; then
+            aws s3 cp deployment.json "s3://${STATE_BUCKET}/deployments/latest.json" --sse AES256
+          fi
+          echo "::notice::Archived to $D ($OUTCOME)"
+
+      - name: Remove local plan + state
+        if: always()
+        run: rm -f tfplan terraform.tfstate
+
+      - name: Next deploy
+        if: success()
+        run: |
+          echo "::notice::Destroyed. To deploy again, re-run CI on main (older stored plans are stale now), then CD."

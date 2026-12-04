@@ -22,6 +22,10 @@ on:
         description: Create the GitHub OIDC provider (false if the account already has one)
         type: boolean
         default: true
+      adopt:
+        description: Bucket exists but has no bootstrap state -> import the existing bucket + roles
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -78,12 +82,16 @@ jobs:
 
       - name: Detect first run
         id: mode
+        env:
+          ADOPT: ${{ inputs.adopt }}
         run: |
-          if aws s3api head-bucket --bucket "$STATE_BUCKET" 2>/dev/null; then
+          if aws s3api head-bucket --bucket "$STATE_BUCKET" >/dev/null 2>&1; then
             if aws s3api head-object --bucket "$STATE_BUCKET" --key "$BOOTSTRAP_KEY" >/dev/null 2>&1; then
               echo "mode=remote" >> "$GITHUB_OUTPUT"; echo "State bucket + bootstrap state exist"
+            elif [ "$ADOPT" = true ]; then
+              echo "mode=adopt" >> "$GITHUB_OUTPUT"; echo "Bucket exists without bootstrap state: importing existing resources"
             else
-              echo "::error::Bucket $STATE_BUCKET exists but has no $BOOTSTRAP_KEY (created outside this workflow). Import it: docs/STATE.md scenario 9."
+              echo "::error::Bucket $STATE_BUCKET exists but has no $BOOTSTRAP_KEY (created outside this workflow). Re-run with adopt = true to import it (docs/STATE.md scenario 9)."
               exit 1
             fi
           else
@@ -95,8 +103,47 @@ jobs:
           MODE: ${{ steps.mode.outputs.mode }}
         run: |
           # first run: no bucket to hold the state yet -> local state for now
-          [ "$MODE" = first ] && mv backend.tf backend.tf.off
+          # adopt: no state in the bucket yet -> build it locally by importing, move it in after apply
+          if [ "$MODE" = first ] || [ "$MODE" = adopt ]; then mv backend.tf backend.tf.off; fi
           terraform init
+
+      # existing resources -> into the (local) state. Something not in AWS
+      # (e.g. a lifecycle rule never set by hand) is skipped and shows up as
+      # "will be created" in the plan below.
+      - name: Import existing resources (adopt)
+        if: steps.mode.outputs.mode == 'adopt'
+        run: |
+          ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+          B="$STATE_BUCKET"
+          imports="
+          aws_s3_bucket.state|$B
+          aws_s3_bucket_ownership_controls.state|$B
+          aws_s3_bucket_public_access_block.state|$B
+          aws_s3_bucket_versioning.state|$B
+          aws_s3_bucket_server_side_encryption_configuration.state|$B
+          aws_s3_bucket_lifecycle_configuration.state|$B
+          aws_s3_bucket_policy.state|$B
+          aws_iam_role.github_deploy[0]|tutoring-github-deploy
+          aws_iam_role_policy_attachment.github_deploy_admin[0]|tutoring-github-deploy/arn:aws:iam::aws:policy/AdministratorAccess
+          aws_iam_role.github_plan[0]|tutoring-github-plan
+          aws_iam_role_policy_attachment.github_plan_readonly[0]|tutoring-github-plan/arn:aws:iam::aws:policy/ReadOnlyAccess
+          aws_iam_role_policy.github_plan_state[0]|tutoring-github-plan:state-lock-and-plans
+          "
+          if [ "$TF_VAR_create_oidc_provider" = true ]; then
+            imports="$imports
+          aws_iam_openid_connect_provider.github[0]|arn:aws:iam::$ACCOUNT:oidc-provider/token.actions.githubusercontent.com"
+          fi
+          echo "$imports" | while IFS='|' read -r addr id; do
+            addr=$(echo "$addr" | xargs); [ -n "$addr" ] || continue
+            if terraform import -no-color "$addr" "$id" > import.log 2>&1; then
+              echo "imported  $addr"
+            else
+              echo "::warning::not imported: $addr ($id). The plan will show it as 'create'."
+              grep -E 'Error|error' import.log | head -3
+            fi
+          done
+          rm -f import.log
+          terraform state list
 
       - name: plan
         run: |
@@ -113,8 +160,8 @@ jobs:
         if: inputs.apply
         run: terraform apply -no-color tfplan
 
-      - name: Move bootstrap state into the bucket (first run)
-        if: inputs.apply && steps.mode.outputs.mode == 'first'
+      - name: Move bootstrap state into the bucket (first run / adopt)
+        if: inputs.apply && (steps.mode.outputs.mode == 'first' || steps.mode.outputs.mode == 'adopt')
         run: |
           mv backend.tf.off backend.tf
           terraform init -migrate-state -force-copy

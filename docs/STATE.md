@@ -140,7 +140,12 @@ empty state. The next `apply` starts from zero. Nothing else to do.
 ### 9. Bucket exists but the bootstrap state is missing
 The bootstrap state normally lives in the bucket (`bootstrap/terraform.tfstate`).
 If the bucket was made by hand, or the state object was deleted, the Bootstrap
-workflow stops with an error. Fix it from the DevPod:
+workflow stops with an error. Fix it from GitHub: run **Bootstrap** with
+`adopt = true`. It imports the bucket, its settings, the 2 roles, their policies
+and the OIDC provider into a fresh state. Anything not found in AWS shows up as
+"create" in the plan. Run it with `apply = false` first and read the plan, then
+with `apply = true`, which applies and moves the state into the bucket.
+Or from the DevPod:
 ```bash
 cd bootstrap && terraform init               # backend = the existing bucket
 terraform import aws_s3_bucket.state tutoring-tfstate-yh-1345

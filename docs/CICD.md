@@ -30,7 +30,7 @@ you: Run "CD - Terraform" (sha) ──► approve aws-prod ──► download th
 | Secret scan | gitleaks over the pushed commits | none |
 | **Terraform plan** | real `terraform plan` against AWS + the S3 state, after all the checks above pass. Result in the job summary. **On main** the saved plan goes to `plans/<sha>/` | read-only role |
 
-- The plan job is **skipped** until the secret `AWS_PLAN_ROLE_ARN` exists, and
+- The plan job is **skipped** until the repo variable `AWS_ACCOUNT_ID` exists, and
   for pull requests from forks (they get no secrets or OIDC token).
 - The plan job can't change AWS: `tutoring-github-plan` has `ReadOnlyAccess` plus
   only the state lock and `plans/` upload. That matters because PR code runs in
@@ -94,7 +94,7 @@ Order: Bootstrap workflow → GitHub variables/secret/environment → push to ma
       (`Plan: 11 to add`) and the leftover `stock-*` report.
    4. Run again with `apply = true` → approve. It creates the bucket and roles
       and moves its own state into `s3://tutoring-tfstate-yh-1345/bootstrap/terraform.tfstate`.
-      The job summary lists the 2 role ARNs.
+      The job summary shows the account ID to put in `AWS_ACCOUNT_ID`.
    5. **Delete the access key** (IAM → user → Security credentials → Delete,
       or delete the whole user) and the 2 environment secrets. From then on,
       everything uses OIDC.
@@ -104,11 +104,12 @@ Order: Bootstrap workflow → GitHub variables/secret/environment → push to ma
    `terraform init -reconfigure` (the old local state is empty). Before the
    first apply, remove the old `stock-*` resources reported by Bootstrap: [STATE.md scenario 3](STATE.md#3-resources-exist-in-aws-but-not-in-the-state).
 3. **GitHub** (Settings → Secrets and variables → Actions):
-   - secrets (from the Bootstrap run summary; kept as secrets by choice, so they are masked in logs):
-     - `AWS_PLAN_ROLE_ARN` as a **repository** secret. The CI plan job has no
-       environment, so it can't read environment secrets.
-     - `AWS_DEPLOY_ROLE_ARN` as a secret of environment **`aws-prod`**. Only the
-       approved CD job can read it.
+   - variable `AWS_ACCOUNT_ID` (12 digits). CI and CD build the role ARNs
+     themselves: `arn:aws:iam::<AWS_ACCOUNT_ID>:role/tutoring-github-plan` and
+     `.../tutoring-github-deploy` (the names are fixed in `bootstrap/github_oidc.tf`).
+     That means no hand-copied ARN that can be swapped or pasted with a trailing
+     space. An account ID or ARN is not a credential: only a token from this repo
+     that matches a role's trust policy can use the role.
    - variables: `SOURCE_HOST` and `SOURCE_PORT`
      (the Pinggy address; update it when the tunnel restarts, e.g.
      `gh variable set SOURCE_PORT --body 12345`)

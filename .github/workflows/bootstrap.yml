@@ -127,14 +127,12 @@ jobs:
         run: |
           PLAN_ROLE=$(terraform output -raw github_plan_role_arn)
           DEPLOY_ROLE=$(terraform output -raw github_deploy_role_arn)
+          ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
           {
             echo "### Bootstrap done"
-            echo "| GitHub secret | value |"
-            echo "|---|---|"
-            echo "| AWS_PLAN_ROLE_ARN | \`$PLAN_ROLE\` |"
-            echo "| AWS_DEPLOY_ROLE_ARN | \`$DEPLOY_ROLE\` |"
+            echo "Roles: \`$PLAN_ROLE\`, \`$DEPLOY_ROLE\`"
             echo
-            echo "1. Add both as repository secrets (Settings -> Secrets and variables -> Actions -> Secrets)."
+            echo "1. Add repository **variable** \`AWS_ACCOUNT_ID\` = \`$ACCOUNT\` (Settings -> Secrets and variables -> Actions -> Variables). CI/CD build the role ARNs from it."
             echo "2. **Delete the access key** in IAM and the 2 secrets of environment aws-bootstrap."
           } >> "$GITHUB_STEP_SUMMARY"
 

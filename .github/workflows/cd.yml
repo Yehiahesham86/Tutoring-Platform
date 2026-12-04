@@ -15,7 +15,7 @@
 # A saved plan is refused by Terraform if the state changed after it was made
 # ("Saved plan is stale") -> re-run CI on main for a fresh plan.
 #
-# Needs (docs/CICD.md): repo secret AWS_DEPLOY_ROLE_ARN, environment aws-prod.
+# Needs (docs/CICD.md): repo variable AWS_ACCOUNT_ID, environment aws-prod.
 name: CD - Terraform
 
 on:
@@ -46,14 +46,18 @@ jobs:
     name: terraform apply (saved plan)
     runs-on: ubuntu-24.04
     environment: aws-prod   # required reviewer = manual gate before anything runs
+    env:
+      # built from the account id + the fixed role name in bootstrap/github_oidc.tf:
+      # no hand-copied ARN that can be swapped or carry a trailing space
+      ROLE_ARN: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/tutoring-github-deploy
+      ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
     steps:
       - name: Resolve commit
         id: sha
         env:
           INPUT_SHA: ${{ inputs.sha }}
-          ROLE: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
         run: |
-          [ -n "$ROLE" ] || { echo "::error::Missing secret AWS_DEPLOY_ROLE_ARN. See docs/CICD.md."; exit 1; }
+          [ -n "$ACCOUNT_ID" ] || { echo "::error::Missing repo variable AWS_ACCOUNT_ID. See docs/CICD.md."; exit 1; }
           if [ -z "$INPUT_SHA" ]; then
             INPUT_SHA="$GITHUB_SHA"   # dispatched from main = its head
           fi
@@ -75,19 +79,26 @@ jobs:
           git merge-base --is-ancestor "$SHA" origin/main \
             || { echo "::error::$SHA is not on main. Only main plans are deployable."; exit 1; }
 
-      # what the role's trust policy must match (claims only; the token itself is never printed)
-      - name: OIDC token claims
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # only when the assume failed: what GitHub sent vs. what the role trusts
+      # (claims only, the token itself is never printed)
+      - name: Explain OIDC failure
+        if: failure() && steps.sha.outcome == 'success'
         run: |
+          echo "Role: $ROLE_ARN"
+          echo "Its trust policy must allow this sub (IAM -> Roles -> Trust relationships):"
           curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
             "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" \
             | jq -r .value | cut -d. -f2 | tr '_-' '/+' \
             | { p=$(cat); while [ $(( ${#p} % 4 )) -ne 0 ]; do p="$p="; done; echo "$p"; } \
-            | base64 -d | jq '{sub, aud, iss, repository, ref, environment}'
+            | base64 -d | jq '{sub, aud, repository, ref, environment}'
 
-      - uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
+      - name: Who am I
+        run: aws sts get-caller-identity --query Arn --output text
 
       - name: Download plan made by CI
         env:

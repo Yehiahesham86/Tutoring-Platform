@@ -7,7 +7,7 @@
 #   plan       terraform plan against real AWS with a READ-ONLY role (after all
 #              checks pass). On main the saved plan is stored in the state bucket
 #              (s3://<state>/plans/<sha>/) for CD to apply unchanged.
-#              Skipped until the secret AWS_PLAN_ROLE_ARN is set (docs/CICD.md).
+#              Skipped until the repo variable AWS_ACCOUNT_ID is set (docs/CICD.md).
 name: CI
 
 on:
@@ -154,33 +154,21 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # secrets can't be used in a job-level `if:` -> this job checks whether the
-  # secret AWS_PLAN_ROLE_ARN is set and passes only true/false to the plan job
-  plan-gate:
-    name: Plan enabled?
-    runs-on: ubuntu-24.04
-    outputs:
-      enabled: ${{ steps.check.outputs.enabled }}
-    steps:
-      - id: check
-        env:
-          ROLE: ${{ secrets.AWS_PLAN_ROLE_ARN }}
-        run: |
-          if [ -n "$ROLE" ]; then echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else echo "enabled=false" >> "$GITHUB_OUTPUT"; echo "::notice::Secret AWS_PLAN_ROLE_ARN not set: terraform plan skipped (docs/CICD.md)"; fi
-
   plan:
     name: Terraform plan (AWS, read-only)
-    needs: [plan-gate, terraform, spark-tests, dbt-parse, images, secrets]
-    # needs the one-time setup; forks never get secrets/OIDC tokens
+    needs: [terraform, spark-tests, dbt-parse, images, secrets]
+    # needs the one-time setup (variable AWS_ACCOUNT_ID); forks never get secrets/OIDC tokens
     if: >-
-      needs.plan-gate.outputs.enabled == 'true' &&
+      vars.AWS_ACCOUNT_ID != '' &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       id-token: write   # OIDC -> tutoring-github-plan (ReadOnlyAccess + lock + plans/ upload)
     env:
+      # role ARN built from the account id + the fixed role name in bootstrap/github_oidc.tf:
+      # no hand-copied ARN that can be swapped or carry a trailing space
+      ROLE_ARN: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/tutoring-github-plan
       TF_IN_AUTOMATION: "true"
       TF_INPUT: "false"
       # Pinggy address lives in repo variables (update them when the tunnel restarts,
@@ -190,18 +178,24 @@ jobs:
       TF_VAR_database_password: ${{ secrets.TF_VAR_DATABASE_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
-      # what the role's trust policy must match (claims only; the token itself is never printed)
-      - name: OIDC token claims
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      # only when the assume failed: what GitHub sent vs. what the role trusts
+      # (claims only, the token itself is never printed)
+      - name: Explain OIDC failure
+        if: failure()
         run: |
+          echo "Role: $ROLE_ARN"
+          echo "Its trust policy must allow this sub (IAM -> Roles -> Trust relationships):"
           curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
             "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" \
             | jq -r .value | cut -d. -f2 | tr '_-' '/+' \
             | { p=$(cat); while [ $(( ${#p} % 4 )) -ne 0 ]; do p="$p="; done; echo "$p"; } \
-            | base64 -d | jq '{sub, aud, iss, repository, ref, environment}'
-      - uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ secrets.AWS_PLAN_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
+            | base64 -d | jq '{sub, aud, repository, ref, environment}'
+      - name: Who am I
+        run: aws sts get-caller-identity --query Arn --output text
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: ${{ env.TF_VERSION }}

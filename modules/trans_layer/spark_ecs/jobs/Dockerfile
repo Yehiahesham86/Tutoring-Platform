@@ -23,16 +23,27 @@ ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 RUN pip install --no-cache-dir pyspark==${PYSPARK_VERSION}
 
 # extra jars go straight into PySpark's jars/ -> on the classpath without --jars
-RUN JARS="$(python -c 'import os, pyspark; print(os.path.join(os.path.dirname(pyspark.__file__), "jars"))')" \
-    && M=https://repo1.maven.org/maven2 \
-    && curl -fsSL -o "$JARS/iceberg-spark-runtime-3.5_2.12-${ICEBERG_VERSION}.jar" \
-         "$M/org/apache/iceberg/iceberg-spark-runtime-3.5_2.12/${ICEBERG_VERSION}/iceberg-spark-runtime-3.5_2.12-${ICEBERG_VERSION}.jar" \
-    && curl -fsSL -o "$JARS/iceberg-aws-bundle-${ICEBERG_VERSION}.jar" \
-         "$M/org/apache/iceberg/iceberg-aws-bundle/${ICEBERG_VERSION}/iceberg-aws-bundle-${ICEBERG_VERSION}.jar" \
-    && curl -fsSL -o "$JARS/hadoop-aws-${HADOOP_AWS_VERSION}.jar" \
-         "$M/org/apache/hadoop/hadoop-aws/${HADOOP_AWS_VERSION}/hadoop-aws-${HADOOP_AWS_VERSION}.jar" \
-    && curl -fsSL -o "$JARS/aws-java-sdk-bundle-${AWS_SDK_BUNDLE_VERSION}.jar" \
-         "$M/com/amazonaws/aws-java-sdk-bundle/${AWS_SDK_BUNDLE_VERSION}/aws-java-sdk-bundle-${AWS_SDK_BUNDLE_VERSION}.jar"
+# fetch: Maven Central rate-limits shared CI IPs (HTTP 429) -> retry with backoff,
+# then fall back to Google's Maven Central mirror; every jar is checked against
+# its published .sha1 so a truncated/corrupt download fails the build.
+RUN set -eu; \
+    JARS="$(python -c 'import os, pyspark; print(os.path.join(os.path.dirname(pyspark.__file__), "jars"))')"; \
+    fetch() { \
+      out="$JARS/$(basename "$1")"; \
+      for base in https://repo1.maven.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do \
+        if curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$out" "$base/$1" \
+           && curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$out.sha1" "$base/$1.sha1" \
+           && echo "$(cut -c1-40 "$out.sha1")  $out" | sha1sum -c -; then \
+          rm -f "$out.sha1"; return 0; \
+        fi; \
+        echo "download failed from $base, trying next mirror" >&2; \
+      done; \
+      return 1; \
+    }; \
+    fetch "org/apache/iceberg/iceberg-spark-runtime-3.5_2.12/${ICEBERG_VERSION}/iceberg-spark-runtime-3.5_2.12-${ICEBERG_VERSION}.jar"; \
+    fetch "org/apache/iceberg/iceberg-aws-bundle/${ICEBERG_VERSION}/iceberg-aws-bundle-${ICEBERG_VERSION}.jar"; \
+    fetch "org/apache/hadoop/hadoop-aws/${HADOOP_AWS_VERSION}/hadoop-aws-${HADOOP_AWS_VERSION}.jar"; \
+    fetch "com/amazonaws/aws-java-sdk-bundle/${AWS_SDK_BUNDLE_VERSION}/aws-java-sdk-bundle-${AWS_SDK_BUNDLE_VERSION}.jar"
 
 # don't run as root
 RUN useradd --create-home --uid 1000 spark

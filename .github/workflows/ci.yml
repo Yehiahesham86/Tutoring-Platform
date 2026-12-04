@@ -74,10 +74,20 @@ jobs:
         run: pip install pyspark==${PYSPARK_VERSION} -r requirements-dev.txt
       - name: Download Iceberg runtime (same version as the job image)
         run: |
+          # Maven Central rate-limits shared runner IPs (HTTP 429): retry, then mirror, + sha1 check
           JAR="iceberg-spark-runtime-3.5_2.12-${ICEBERG_VERSION}.jar"
-          curl -fsSL -o "$RUNNER_TEMP/$JAR" \
-            "https://repo1.maven.org/maven2/org/apache/iceberg/iceberg-spark-runtime-3.5_2.12/${ICEBERG_VERSION}/$JAR"
-          echo "ICEBERG_JAR=$RUNNER_TEMP/$JAR" >> "$GITHUB_ENV"
+          P="org/apache/iceberg/iceberg-spark-runtime-3.5_2.12/${ICEBERG_VERSION}/$JAR"
+          OUT="$RUNNER_TEMP/$JAR"
+          for base in https://repo1.maven.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do
+            if curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$OUT" "$base/$P" \
+               && curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$OUT.sha1" "$base/$P.sha1" \
+               && echo "$(cut -c1-40 "$OUT.sha1")  $OUT" | sha1sum -c -; then
+              echo "ICEBERG_JAR=$OUT" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            echo "::warning::download failed from $base, trying next mirror"
+          done
+          exit 1
       - name: pytest
         run: python -m pytest -q tests
 

@@ -53,3 +53,21 @@ variable "github_repo" {
   type        = string
   default     = "Yehiahesham86/Tutoring-Platform"
 }
+
+# This repo's OIDC tokens carry immutable IDs in `sub`:
+#   repo:<owner>@<owner_id>/<repo>@<repo_id>:...
+# (seen in the CD log 2026-12-04). A re-created repo or account with the same
+# name gets new IDs, so it can't assume the roles. The IDs are public, not secrets
+# (gh api repos/<owner>/<repo> --jq '.owner.id, .id').
+# Set both to "" to trust the plain repo:<owner>/<repo>:... format instead.
+variable "github_owner_id" {
+  description = "numeric GitHub user/org id of the repo owner (in the OIDC sub)"
+  type        = string
+  default     = "108961270"
+}
+
+variable "github_repo_id" {
+  description = "numeric GitHub repository id (in the OIDC sub)"
+  type        = string
+  default     = "1440568471"
+}

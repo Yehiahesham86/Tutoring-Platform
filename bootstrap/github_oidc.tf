@@ -22,6 +22,13 @@ data "aws_iam_openid_connect_provider" "github" {
 }
 
 locals {
+  # repo part of the token's sub: "Owner@123/Repo@456" (with ids) or "Owner/Repo"
+  repo_owner = split("/", var.github_repo)[0]
+  repo_name  = split("/", var.github_repo)[1]
+  sub_repo = (var.github_owner_id != "" && var.github_repo_id != ""
+    ? "${local.repo_owner}@${var.github_owner_id}/${local.repo_name}@${var.github_repo_id}"
+  : var.github_repo)
+
   oidc_provider_arn = var.create_github_deploy_role ? (
     var.create_oidc_provider
     ? aws_iam_openid_connect_provider.github[0].arn
@@ -46,7 +53,7 @@ resource "aws_iam_role" "github_deploy" {
           "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
         }
         StringLike = {
-          "token.actions.githubusercontent.com:sub" = "repo:${var.github_repo}:environment:aws-prod"
+          "token.actions.githubusercontent.com:sub" = "repo:${local.sub_repo}:environment:aws-prod"
         }
       }
     }]
@@ -82,8 +89,8 @@ resource "aws_iam_role" "github_plan" {
         }
         StringLike = {
           "token.actions.githubusercontent.com:sub" = [
-            "repo:${var.github_repo}:ref:refs/heads/main",
-            "repo:${var.github_repo}:pull_request",
+            "repo:${local.sub_repo}:ref:refs/heads/main",
+            "repo:${local.sub_repo}:pull_request",
           ]
         }
       }

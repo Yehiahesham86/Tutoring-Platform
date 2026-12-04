@@ -160,4 +160,5 @@ jobs:
 
       - name: Remove local plan
         if: always()
-        run: rm -f tfplan
+        working-directory: .   # bootstrap/ may not exist if the job failed before checkout
+        run: rm -f bootstrap/tfplan

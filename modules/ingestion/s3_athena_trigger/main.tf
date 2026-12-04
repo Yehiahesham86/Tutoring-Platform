@@ -8,7 +8,7 @@ resource "aws_iam_role" "athena_trigger" {
   # destroy also detaches policies attached outside Terraform
   force_detach_policies = true
 
-  name = "stock-raw-athena-trigger-role"
+  name = "tutoring-raw-athena-trigger-role"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -33,7 +33,7 @@ resource "aws_iam_role_policy_attachment" "logs" {
 
 # Read messages from the queue
 resource "aws_iam_role_policy" "sqs" {
-  name = "stock-raw-athena-trigger-sqs"
+  name = "tutoring-raw-athena-trigger-sqs"
   role = aws_iam_role.athena_trigger.id
 
   policy = jsonencode({
@@ -55,7 +55,7 @@ resource "aws_iam_role_policy" "sqs" {
 
 # Run queries in the existing Athena workgroup
 resource "aws_iam_role_policy" "athena" {
-  name = "stock-raw-athena-trigger-athena"
+  name = "tutoring-raw-athena-trigger-athena"
   role = aws_iam_role.athena_trigger.id
 
   policy = jsonencode({
@@ -78,7 +78,7 @@ resource "aws_iam_role_policy" "athena" {
 
 # Athena uses the Lambda's role to read the Glue tables
 resource "aws_iam_role_policy" "glue" {
-  name = "stock-raw-athena-trigger-glue"
+  name = "tutoring-raw-athena-trigger-glue"
   role = aws_iam_role.athena_trigger.id
 
   policy = jsonencode({
@@ -111,7 +111,7 @@ resource "aws_iam_role_policy" "glue" {
 # Athena also uses the role for S3:
 #   read Raw parquet, write Bronze Iceberg files + query results
 resource "aws_iam_role_policy" "s3" {
-  name = "stock-raw-athena-trigger-s3"
+  name = "tutoring-raw-athena-trigger-s3"
   role = aws_iam_role.athena_trigger.id
 
   policy = jsonencode({
@@ -158,7 +158,7 @@ resource "aws_iam_role_policy" "s3" {
 
 # Call catalog_manager (creates / updates the Raw table) before each INSERT
 resource "aws_iam_role_policy" "invoke_catalog_manager" {
-  name = "stock-raw-athena-trigger-invoke-catalog"
+  name = "tutoring-raw-athena-trigger-invoke-catalog"
   role = aws_iam_role.athena_trigger.id
 
   policy = jsonencode({

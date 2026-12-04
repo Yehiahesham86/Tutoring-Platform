@@ -1,121 +1,142 @@
-# CD: manual only (Actions tab -> "CD - Terraform" -> Run workflow).
+# CD: manual only (Actions -> "CD - Terraform" -> Run workflow).
 #
-#   plan   always: terraform plan against the S3 state backend, AWS via OIDC
-#   apply  only when the "apply" input is true AND a reviewer approves the
-#          `aws-prod` environment. It re-plans and applies that saved plan
-#          (never -auto-approve on an unreviewed plan, plan files never uploaded:
-#          they hold the DB password).
+# Applies EXACTLY the plan that CI made and reviewed for a commit on main:
+#   1. download s3://<state>/plans/<sha>/  (tfplan, plan.txt, lock file)
+#   2. check out that same commit (docker images are built from its code)
+#   3. wait for approval of the `aws-prod` environment (required reviewer)
+#   4. terraform apply tfplan          (no new plan, no -auto-approve)
+#   5. archive to s3://<state>/deployments/<UTC time>_<sha>/:
+#        tfplan, plan.txt, apply.log, terraform.tfstate snapshot, lock file
+#      + deployments/latest.json = what is deployed now
 #
-# Not usable until the one-time setup in docs/CICD.md is done:
-#   repo variables  AWS_DEPLOY_ROLE_ARN, TF_STATE_BUCKET, TF_STATE_LOCK_TABLE (optional)
-#   repo secret     TF_VAR_DATABASE_PASSWORD
-#   environment     aws-prod with a required reviewer
-# The source DB is reached through a Pinggy tunnel whose host/port change every
-# session, so they are inputs here, not stored values.
+# The live state is written to S3 by the backend itself during apply
+# (backend.tf); the snapshot in deployments/ is an extra, per-deploy copy.
+#
+# A saved plan is refused by Terraform if the state changed after it was made
+# ("Saved plan is stale") -> re-run CI on main for a fresh plan.
+#
+# Needs (docs/CICD.md): repo variable AWS_DEPLOY_ROLE_ARN, environment aws-prod.
 name: CD - Terraform
 
 on:
   workflow_dispatch:
     inputs:
-      source_host:
-        description: Pinggy host of the source Postgres (xxxx.a.free.pinggy.link)
-        required: true
-      source_port:
-        description: Pinggy port of the source Postgres
-        required: true
-      apply:
-        description: Apply after plan (needs approval of the aws-prod environment)
-        type: boolean
-        default: false
+      sha:
+        description: Commit on main whose CI plan to apply (empty = latest main)
+        required: false
+        default: ""
 
 permissions:
   contents: read
   id-token: write   # OIDC token for AWS, no long-lived keys in GitHub
 
 concurrency:
-  group: terraform-aws   # one plan/apply at a time against the same state
+  group: terraform-aws   # one apply at a time
   cancel-in-progress: false
 
 env:
-  TF_VERSION: 1.13.4
+  TF_VERSION: 1.13.4      # must equal ci.yml
   AWS_REGION: us-east-1
+  STATE_BUCKET: tutoring-tfstate-yh-1345   # = backend.tf
   TF_IN_AUTOMATION: "true"
   TF_INPUT: "false"
-  TF_VAR_source_host: ${{ inputs.source_host }}
-  TF_VAR_source_port: ${{ inputs.source_port }}
-  TF_VAR_database_password: ${{ secrets.TF_VAR_DATABASE_PASSWORD }}
 
 jobs:
-  plan:
-    name: terraform plan
+  apply:
+    name: terraform apply (saved plan)
     runs-on: ubuntu-24.04
+    environment: aws-prod   # required reviewer = manual gate before anything runs
     steps:
-      - name: Check one-time setup
+      - name: Resolve commit
+        id: sha
         env:
+          INPUT_SHA: ${{ inputs.sha }}
           ROLE: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
-          BUCKET: ${{ vars.TF_STATE_BUCKET }}
-          PW: ${{ secrets.TF_VAR_DATABASE_PASSWORD }}
         run: |
-          missing=""
-          [ -n "$ROLE" ]   || missing="$missing AWS_DEPLOY_ROLE_ARN(var)"
-          [ -n "$BUCKET" ] || missing="$missing TF_STATE_BUCKET(var)"
-          [ -n "$PW" ]     || missing="$missing TF_VAR_DATABASE_PASSWORD(secret)"
-          if [ -n "$missing" ]; then
-            echo "::error::Missing:$missing. See docs/CICD.md."
-            exit 1
+          [ -n "$ROLE" ] || { echo "::error::Missing variable AWS_DEPLOY_ROLE_ARN. See docs/CICD.md."; exit 1; }
+          if [ -z "$INPUT_SHA" ]; then
+            INPUT_SHA="$GITHUB_SHA"   # dispatched from main = its head
           fi
+          case "$INPUT_SHA" in
+            *[!0-9a-f]*|"") echo "::error::sha must be a full 40-char commit id"; exit 1 ;;
+          esac
+          [ ${#INPUT_SHA} = 40 ] || { echo "::error::sha must be a full 40-char commit id"; exit 1; }
+          echo "sha=$INPUT_SHA" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.sha.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Commit must be on main
+        env:
+          SHA: ${{ steps.sha.outputs.sha }}
+        run: |
+          git merge-base --is-ancestor "$SHA" origin/main \
+            || { echo "::error::$SHA is not on main. Only main plans are deployable."; exit 1; }
+
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
-      - uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_version: ${{ env.TF_VERSION }}
-      - name: init (S3 backend)
-        uses: ./.github/actions/tf-init
-        with:
-          bucket: ${{ vars.TF_STATE_BUCKET }}
-          lock_table: ${{ vars.TF_STATE_LOCK_TABLE }}
-          region: ${{ env.AWS_REGION }}
-      - name: plan
-        run: terraform plan -out=tfplan -no-color | tee plan.txt
-      - name: Plan summary
+
+      - name: Download plan made by CI
+        env:
+          SHA: ${{ steps.sha.outputs.sha }}
         run: |
+          P="s3://${STATE_BUCKET}/plans/${SHA}"
+          aws s3 cp "$P/tfplan" tfplan \
+            || { echo "::error::No plan at $P. Run CI on main for this commit (Actions -> CI -> Run workflow)."; exit 1; }
+          aws s3 cp "$P/plan.txt" plan.txt
+          aws s3 cp "$P/.terraform.lock.hcl" .terraform.lock.hcl   # same provider versions as the plan
+          aws s3 cp "$P/meta.json" meta.json
+          cat meta.json
           {
-            echo '### terraform plan'
+            echo "### Applying plan of ${SHA::7}"
             echo '```'
-            grep -E '^(Plan:|No changes)' plan.txt || echo "see job log"
+            grep -E '^(Plan:|No changes)' plan.txt || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-  apply:
-    name: terraform apply
-    needs: plan
-    if: inputs.apply
-    runs-on: ubuntu-24.04
-    environment: aws-prod   # required reviewer = manual gate
-    steps:
-      - uses: actions/checkout@v4
-      - uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: ${{ env.TF_VERSION }}
-      - name: init (S3 backend)
-        uses: ./.github/actions/tf-init
-        with:
-          bucket: ${{ vars.TF_STATE_BUCKET }}
-          lock_table: ${{ vars.TF_STATE_LOCK_TABLE }}
-          region: ${{ env.AWS_REGION }}
-      # Re-plan in this job: the reviewed plan file is not shared between jobs
-      # (it contains the DB password). The state lock + concurrency group make
-      # this plan match the one reviewed unless AWS drifted in between.
-      - name: plan
-        run: terraform plan -out=tfplan -no-color
+          terraform_wrapper: false
+
+      - name: init (S3 backend, locked providers)
+        run: terraform init -lockfile=readonly
+
       - name: apply saved plan
-        run: terraform apply -no-color tfplan
+        id: apply
+        run: |
+          set -o pipefail
+          terraform apply -no-color -lock-timeout=5m tfplan 2>&1 | tee apply.log
+
+      - name: Archive plan + state snapshot to S3
+        if: always() && steps.apply.outcome != 'skipped'
+        env:
+          SHA: ${{ steps.sha.outputs.sha }}
+          OUTCOME: ${{ steps.apply.outcome }}
+        run: |
+          TS=$(date -u +%Y%m%dT%H%M%SZ)
+          D="s3://${STATE_BUCKET}/deployments/${TS}_${SHA}"
+          terraform state pull > terraform.tfstate || true
+          for f in tfplan plan.txt apply.log terraform.tfstate .terraform.lock.hcl meta.json; do
+            [ -s "$f" ] && aws s3 cp "$f" "$D/$f" --sse AES256
+          done
+          printf '{"sha":"%s","outcome":"%s","deployed_at":"%s","run_id":"%s","actor":"%s","path":"%s"}\n' \
+            "$SHA" "$OUTCOME" "$(date -u +%FT%TZ)" "$GITHUB_RUN_ID" "$GITHUB_ACTOR" "$D" > deployment.json
+          aws s3 cp deployment.json "$D/deployment.json" --sse AES256
+          # latest.json only moves on success = what is actually deployed
+          if [ "$OUTCOME" = success ]; then
+            aws s3 cp deployment.json "s3://${STATE_BUCKET}/deployments/latest.json" --sse AES256
+          fi
+          echo "::notice::Archived to $D ($OUTCOME)"
+
+      - name: Remove local plan + state (contain the DB password)
+        if: always()
+        run: rm -f tfplan terraform.tfstate
+
       - name: Reminder
+        if: success()
         run: echo "::notice::DMS task is created stopped. Start it by hand (docs/RUNBOOK.md)."

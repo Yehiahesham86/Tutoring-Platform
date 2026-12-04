@@ -7,5 +7,5 @@ variable "aws_region" {
 variable "database_name" {
   description = "Glue Data Catalog database name"
   type        = string
-  default     = "stock_bronze"
+  default     = "tutoring_bronze"
 }

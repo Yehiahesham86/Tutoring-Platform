@@ -60,7 +60,7 @@ built yet.
 Local Postgres 16 ──Pinggy tunnel──> DMS (full load + CDC) ──> S3 Raw (parquet)
                                                                   │ S3 event
                                                                   ▼
-                                                     SQS stock-raw-events (+ DLQ)
+                                                     SQS tutoring-raw-events (+ DLQ)
 EventBridge Scheduler (hourly) ──> Step Functions tutoring-pipeline-run
    1 RawToBronze     trigger Lambda drains SQS → catalog_manager → Athena INSERT → Bronze Iceberg
    2 BronzeToSilver  ECS Fargate, Spark: dedup → DQ → MERGE → Silver Iceberg / quarantine
@@ -71,17 +71,17 @@ EventBridge Scheduler (hourly) ──> Step Functions tutoring-pipeline-run
 | Layer | Storage | Contents |
 |---|---|---|
 | **Raw** | S3, DMS parquet | Exactly what DMS writes: `Op`, `dms_ts`, source columns, `dms_change_seq` |
-| **Bronze** | Iceberg (Glue DB `stock_bronze`) | Append-only log of every I/U/D event + `source_file`, `ingested_at` |
-| **Silver** | Iceberg (Glue DB `stock_silver`) | One row per primary key, current state; deletes applied |
-| **Quarantine** | S3 parquet + Athena tables (`stock_quarantine`) | Rejected rows + the names of the failed rules, run id, timestamp; expires after 30 days |
-| **Gold** | Iceberg (Glue DB `stock_gold`), built by dbt-athena | The 4 business tables, see [Gold layer](#gold-layer) |
+| **Bronze** | Iceberg (Glue DB `tutoring_bronze`) | Append-only log of every I/U/D event + `source_file`, `ingested_at` |
+| **Silver** | Iceberg (Glue DB `tutoring_silver`) | One row per primary key, current state; deletes applied |
+| **Quarantine** | S3 parquet + Athena tables (`tutoring_quarantine`) | Rejected rows + the names of the failed rules, run id, timestamp; expires after 30 days |
+| **Gold** | Iceberg (Glue DB `tutoring_gold`), built by dbt-athena | The 4 business tables, see [Gold layer](#gold-layer) |
 | **Serving** | Power BI Desktop over Athena ODBC | Data model, 18 measures, 4 report pages, see [Serving](#serving-power-bi) |
 
 ---
 
 ## Gold layer
 
-A dbt project (`modules/trans_layer/dbt_gold/dbt/`) on top of `stock_silver`,
+A dbt project (`modules/trans_layer/dbt_gold/dbt/`) on top of `tutoring_silver`,
 run by Step Functions as step 3 after BronzeToSilver. It runs `dbt build` in a
 small Fargate task (0.25 vCPU / 0.5 GB). Models and tests run together, so a
 failing test exits non-zero and the pipeline run fails (`SilverToGoldFailed`).
@@ -123,9 +123,9 @@ incremental models.
 
 ## Serving: Power BI
 
-Power BI Desktop reads the 4 Gold tables (`stock_gold`) through the Amazon
+Power BI Desktop reads the 4 Gold tables (`tutoring_gold`) through the Amazon
 Athena connector and an ODBC DSN (Import mode, workgroup
-`stock-pipeline-workgroup`). The report is saved as a **Power BI Project
+`tutoring-pipeline-workgroup`). The report is saved as a **Power BI Project
 (PBIP)** in [`bi/`](bi/), as text files (TMDL model + PBIR report JSON), so
 it can be diffed and reviewed in pull requests like the rest of the code.
 
@@ -144,7 +144,7 @@ it can be diffed and reviewed in pull requests like the rest of the code.
 | ![Revenue](bi/screenshots/3-revenue.png) | ![Referrals](bi/screenshots/4-referrals.png) |
 
 **Open it:** install the Amazon Athena ODBC driver, then create a DSN named
-`Simba Athena` (region `us-east-1`, workgroup `stock-pipeline-workgroup`,
+`Simba Athena` (region `us-east-1`, workgroup `tutoring-pipeline-workgroup`,
 your AWS profile). Open `bi/Tutoring-Platform.pbip` and click Refresh.
 Power BI Desktop is free and needs no server in AWS. The report is refreshed
 by hand after a pipeline run. Per-user files (`.pbi/localSettings.json`,
@@ -165,7 +165,7 @@ by hand after a pipeline run. Per-user files (`.pbi/localSettings.json`,
 | Infrastructure | **Terraform** (one root module + 14 child modules), Amazon ECR, IAM least privilege |
 | Testing | pytest on tiny DataFrames (incl. real Iceberg `MERGE INTO`), dbt data tests |
 | BI | Power BI Desktop over Athena ODBC (PBIP in git) |
-| CI/CD | GitHub Actions: CI on every push, manual Terraform CD through OIDC |
+| CI/CD | GitHub Actions + OIDC: CI checks + read-only `terraform plan` on every push; manual CD applies the saved plan |
 
 ---
 
@@ -243,8 +243,11 @@ models, and use a Step Functions Map state per table.
 
 ```
 ├── main.tf  variables.tf  outputs.tf  providers.tf  versions.tf   root module
+├── backend.tf                      remote state: S3 + native lockfile
+├── bootstrap/                      once: state bucket (versioned, encrypted) + GitHub OIDC role
 ├── .github/workflows/               ci.yml (every push) + cd.yml (manual plan / gated apply)
 ├── docs/RUNBOOK.md                 deploy, run, test, troubleshoot (detailed)
+├── docs/STATE.md                   state design + scenarios (migrate, stuck lock, restore)
 ├── docs/CICD.md                    what CI checks, CD one-time setup (OIDC, state bucket)
 ├── bi/                             Power BI project (PBIP: TMDL model + PBIR report) + screenshots
 └── modules/
@@ -276,7 +279,7 @@ folder, `Tutoring-Platform-source/`.
 
 ## Quick start
 
-Prerequisites: an AWS account, Terraform ≥ 1.13, Docker running (Terraform
+Prerequisites: an AWS account, Terraform ≥ 1.10 (1.13 used), Docker running (Terraform
 builds the images), and the source Postgres running where DMS can reach it.
 
 ```bash
@@ -284,7 +287,10 @@ export TF_VAR_source_host=<db host>          # no defaults, no secrets in code
 export TF_VAR_source_port=<db port>
 export TF_VAR_database_password=<password>
 
-terraform init
+# once per account: S3 state bucket + GitHub OIDC deploy role (docs/STATE.md)
+(cd bootstrap && terraform init && terraform apply)
+
+terraform init                               # S3 backend from backend.tf, S3 lockfile
 terraform plan -out tfplan                   # tfplan is git-ignored: it holds the password
 terraform apply tfplan                       # builds 3 images, pushes to ECR
 
@@ -315,13 +321,16 @@ held, re-run, older batch ignored). The dbt tests run on every pipeline run as
 part of `dbt build`.
 
 ### CI/CD
-GitHub Actions ([docs/CICD.md](docs/CICD.md)):
-- **CI** runs on every push and pull request with no AWS credentials:
-  Terraform fmt + validate, the 15 pytest tests (with Iceberg MERGE), `dbt
-  parse`, a docker build of all 3 images, and a gitleaks secret scan.
-- **CD** is manual: `terraform plan` through GitHub OIDC (no stored AWS keys)
-  and an S3 state backend. `apply` runs only after approval of the `aws-prod`
-  environment. It needs the one-time setup in docs/CICD.md first.
+GitHub Actions ([docs/CICD.md](docs/CICD.md)), with no AWS keys stored (OIDC):
+- **CI** runs on every push and pull request: Terraform fmt + validate, the 15
+  pytest tests (with Iceberg MERGE), `dbt parse`, a docker build of all 3
+  images, a gitleaks scan, and then a real **`terraform plan`** with a read-only
+  role. The plan of each `main` commit is saved to the state bucket.
+- **CD** is manual and gated by a reviewer. It applies **exactly the plan CI
+  saved** for that commit, then archives the plan, apply log and a state
+  snapshot under `deployments/<time>_<sha>/` in S3.
+- **State:** S3 backend with a native lockfile and versioning
+  ([docs/STATE.md](docs/STATE.md)).
 
 ---
 

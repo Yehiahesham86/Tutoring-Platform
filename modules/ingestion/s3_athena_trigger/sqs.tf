@@ -3,11 +3,11 @@
 # ==========================================
 
 resource "aws_sqs_queue" "raw_events_dlq" {
-  name                      = "stock-raw-events-dlq"
+  name                      = "tutoring-raw-events-dlq"
   message_retention_seconds = 1209600 # 14 days
 
   tags = {
-    Project = "StockDataPipeline"
+    Project = "TutoringPlatform"
     Layer   = "Raw"
   }
 }
@@ -17,7 +17,7 @@ resource "aws_sqs_queue" "raw_events_dlq" {
 # ==========================================
 
 resource "aws_sqs_queue" "raw_events" {
-  name                      = "stock-raw-events"
+  name                      = "tutoring-raw-events"
   message_retention_seconds = 345600 # 4 days
 
   # AWS asks for at least 6x the Lambda timeout
@@ -29,7 +29,7 @@ resource "aws_sqs_queue" "raw_events" {
   })
 
   tags = {
-    Project = "StockDataPipeline"
+    Project = "TutoringPlatform"
     Layer   = "Raw"
   }
 }

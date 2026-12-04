@@ -2,7 +2,7 @@
 # PostgreSQL Source Endpoint
 
 resource "aws_dms_endpoint" "postgres_source" {
-  endpoint_id   = "stock-postgres-source"
+  endpoint_id   = "tutoring-postgres-source"
   endpoint_type = "source"
   engine_name   = "postgres"
 
@@ -15,7 +15,7 @@ resource "aws_dms_endpoint" "postgres_source" {
   ssl_mode = "none"
 
   tags = {
-    Project = "StockDataPipeline"
+    Project = "TutoringPlatform"
   }
 }
 
@@ -23,7 +23,7 @@ resource "aws_dms_endpoint" "postgres_source" {
 # S3 Target Endpoint
 
 resource "aws_dms_s3_endpoint" "s3_target" {
-  endpoint_id   = "stock-s3-raw-target"
+  endpoint_id   = "tutoring-s3-raw-target"
   endpoint_type = "target"
 
   bucket_name = var.raw_bucket_name
@@ -44,7 +44,7 @@ resource "aws_dms_s3_endpoint" "s3_target" {
   date_partition_delimiter = "SLASH"
   date_partition_timezone  = "UTC"
   tags = {
-    Project = "StockDataPipeline"
+    Project = "TutoringPlatform"
   }
 
 }

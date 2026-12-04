@@ -5,7 +5,7 @@ variable "aws_region" {
 
 variable "function_name" {
   type    = string
-  default = "stock-bronze-catalog-manager"
+  default = "tutoring-catalog-manager"
 }
 
 # ---------- inputs wired from the root module ----------

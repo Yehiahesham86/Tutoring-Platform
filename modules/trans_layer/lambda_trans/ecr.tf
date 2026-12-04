@@ -1,6 +1,6 @@
 
 resource "aws_ecr_repository" "catalog_manager" {
-  name                 = "stock-bronze-catalog-manager"
+  name                 = "tutoring-catalog-manager"
   image_tag_mutability = "MUTABLE"
   force_delete         = true
   image_scanning_configuration {

@@ -3,8 +3,8 @@ resource "aws_security_group" "dms" {
   # destroy removes the rules first (else a rule referencing another SG can block the delete)
   revoke_rules_on_delete = true
 
-  name        = "stock-pipeline-dms-sg"
-  description = "Network access for stock pipeline DMS"
+  name        = "tutoring-pipeline-dms-sg"
+  description = "Network access for tutoring pipeline DMS"
   vpc_id      = var.vpc_id
 
   egress {
@@ -16,7 +16,7 @@ resource "aws_security_group" "dms" {
   }
 
   tags = {
-    Name    = "stock-pipeline-dms-sg"
-    Project = "StockDataPipeline"
+    Name    = "tutoring-pipeline-dms-sg"
+    Project = "TutoringPlatform"
   }
 }

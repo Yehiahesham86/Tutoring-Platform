@@ -1,7 +1,7 @@
 
-resource "aws_athena_workgroup" "stock_pipeline" {
-  name        = "stock-pipeline-workgroup"
-  description = "Athena workgroup for the stock data lake"
+resource "aws_athena_workgroup" "tutoring_pipeline" {
+  name        = "tutoring-pipeline-workgroup"
+  description = "Athena workgroup for the tutoring data lake"
   state       = "ENABLED"
 
   # destroy deletes the workgroup even with saved queries / query history in it
@@ -21,7 +21,7 @@ resource "aws_athena_workgroup" "stock_pipeline" {
   }
 
   tags = {
-    Project = "StockDataPipeline"
+    Project = "TutoringPlatform"
     Layer   = "Analytics"
   }
 }

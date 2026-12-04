@@ -20,5 +20,3 @@ __pycache__/
 # Power BI: per-user settings (DPAPI-encrypted bindings) and the data cache
 **/.pbi/localSettings.json
 **/.pbi/cache.abf
-# written by .github/actions/tf-init in CD only
-backend_ci.tf

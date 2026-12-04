@@ -5,7 +5,7 @@ resource "aws_s3_bucket" "silver" {
   force_destroy = true
 
   tags = {
-    Project = "StockDataPipeline"
+    Project = "TutoringPlatform"
     Layer   = "Silver"
   }
 }

@@ -77,7 +77,7 @@ variable "catalog_manager_function_arn" {
 # ---------- Lambda / SQS ----------
 variable "function_name" {
   type    = string
-  default = "stock-raw-athena-trigger"
+  default = "tutoring-raw-athena-trigger"
 }
 
 variable "lambda_timeout" {

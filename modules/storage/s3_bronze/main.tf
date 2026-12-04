@@ -3,9 +3,9 @@ resource "aws_s3_bucket" "bronze" {
   bucket = var.bronze_bucket_name
 
   tags = {
-    Name        = "Stock Data Bronze"
+    Name        = "Tutoring Bronze"
     Environment = "Development"
-    Project     = "StockDataPipeline"
+    Project     = "TutoringPlatform"
   }
   force_destroy = true
 }

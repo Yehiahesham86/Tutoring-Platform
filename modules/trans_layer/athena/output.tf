@@ -1,10 +1,10 @@
 
 output "athena_workgroup_name" {
-  value = aws_athena_workgroup.stock_pipeline.name
+  value = aws_athena_workgroup.tutoring_pipeline.name
 }
 
 output "athena_workgroup_arn" {
-  value = aws_athena_workgroup.stock_pipeline.arn
+  value = aws_athena_workgroup.tutoring_pipeline.arn
 }
 
 output "athena_results_location" {

@@ -3,7 +3,7 @@
 # ==========================================
 
 resource "aws_glue_catalog_database" "raw" {
-  name = "stock_raw"
+  name = "tutoring_raw"
 }
 
 # ==========================================
@@ -19,7 +19,7 @@ resource "aws_glue_catalog_database" "bronze" {
 # ==========================================
 
 resource "aws_glue_catalog_database" "silver" {
-  name = "stock_silver"
+  name = "tutoring_silver"
 }
 
 # ==========================================
@@ -27,7 +27,7 @@ resource "aws_glue_catalog_database" "silver" {
 # ==========================================
 
 resource "aws_glue_catalog_database" "gold" {
-  name = "stock_gold"
+  name = "tutoring_gold"
 }
 
 # ==========================================
@@ -35,5 +35,5 @@ resource "aws_glue_catalog_database" "gold" {
 # ==========================================
 
 resource "aws_glue_catalog_database" "quarantine" {
-  name = "stock_quarantine"
+  name = "tutoring_quarantine"
 }

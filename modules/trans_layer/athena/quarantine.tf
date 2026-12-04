@@ -12,7 +12,7 @@
 # source column not listed here is just not shown (add it here to see it).
 #
 #   SELECT student_id, email, dq_errors, quarantined_at
-#   FROM stock_quarantine.students ORDER BY quarantined_at DESC;
+#   FROM tutoring_quarantine.students ORDER BY quarantined_at DESC;
 # ==========================================
 
 resource "aws_glue_catalog_table" "quarantine" {

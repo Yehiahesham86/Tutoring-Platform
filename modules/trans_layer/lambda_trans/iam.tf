@@ -3,7 +3,7 @@ resource "aws_iam_role" "lambda_role" {
   # destroy also detaches policies attached outside Terraform
   force_detach_policies = true
 
-  name = "stock-bronze-catalog-lambda-role"
+  name = "tutoring-catalog-manager-role"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -22,7 +22,7 @@ resource "aws_iam_role" "lambda_role" {
 
 #access to s3 bucket
 resource "aws_iam_role_policy" "s3_read" {
-  name = "stock-bronze-lambda-s3-read"
+  name = "tutoring-catalog-manager-s3-read"
   role = aws_iam_role.lambda_role.id
 
   policy = jsonencode({
@@ -55,7 +55,7 @@ resource "aws_iam_role_policy" "s3_read" {
 data "aws_caller_identity" "current" {}
 
 resource "aws_iam_role_policy" "glue_catalog_access" {
-  name = "stock-bronze-lambda-glue-access"
+  name = "tutoring-catalog-manager-glue"
   role = aws_iam_role.lambda_role.id
 
   policy = jsonencode({

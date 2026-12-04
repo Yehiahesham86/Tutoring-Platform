@@ -1,9 +1,13 @@
-# CI: runs on every push and pull request. Never touches AWS (no credentials here).
-#   terraform  fmt + validate (backend off, providers downloaded only)
+# CI: runs on every push to main, every pull request, and by hand.
+#   terraform  fmt + validate (root + bootstrap, no backend, no AWS)
 #   spark      pytest for the Bronze -> Silver transforms, incl. real Iceberg MERGE tests
 #   dbt        dbt parse (offline: models, tests, sources, refs compile)
 #   images     docker build of the 3 images Terraform pushes to ECR (no push)
-#   secrets    gitleaks over the full history
+#   secrets    gitleaks over the pushed commits
+#   plan       terraform plan against real AWS with a READ-ONLY role (after all
+#              checks pass). On main the saved plan is stored in the state bucket
+#              (s3://<state>/plans/<sha>/) for CD to apply unchanged.
+#              Skipped until AWS_PLAN_ROLE_ARN is set (docs/CICD.md).
 name: CI
 
 on:
@@ -17,10 +21,13 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # never cancel a main run: a killed terraform plan can leave the state lock behind
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  TF_VERSION: 1.13.4
+  TF_VERSION: 1.13.4          # same version in cd.yml: a saved plan only applies with the version that made it
+  AWS_REGION: us-east-1
+  STATE_BUCKET: tutoring-tfstate-yh-1345   # = backend.tf
   PYTHON_VERSION: "3.11"
   PYSPARK_VERSION: 3.5.4
   ICEBERG_VERSION: 1.6.1
@@ -40,6 +47,11 @@ jobs:
         run: terraform init -backend=false -input=false
       - name: validate
         run: terraform validate
+      - name: validate bootstrap (state bucket + OIDC role)
+        working-directory: bootstrap
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate
 
   spark-tests:
     name: Spark transforms (pytest)
@@ -83,9 +95,9 @@ jobs:
       ATHENA_WORKGROUP: ci-dummy
       ATHENA_RESULTS_LOCATION: s3://ci-dummy/athena/
       GOLD_DATA_DIR: s3://ci-dummy/gold/
-      GOLD_SCHEMA: stock_gold
-      SILVER_SCHEMA: stock_silver
-      BRONZE_SCHEMA: stock_bronze
+      GOLD_SCHEMA: tutoring_gold
+      SILVER_SCHEMA: tutoring_silver
+      BRONZE_SCHEMA: tutoring_bronze
       DBT_THREADS: "1"
     steps:
       - uses: actions/checkout@v4
@@ -131,3 +143,79 @@ jobs:
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  plan:
+    name: Terraform plan (AWS, read-only)
+    needs: [terraform, spark-tests, dbt-parse, images, secrets]
+    # needs the one-time setup; forks never get secrets/OIDC tokens
+    if: >-
+      vars.AWS_PLAN_ROLE_ARN != '' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write   # OIDC -> tutoring-github-plan (ReadOnlyAccess + lock + plans/ upload)
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      # Pinggy address lives in repo variables (update them when the tunnel restarts,
+      # then re-run CI). A plan only stores it; it does not connect to the DB.
+      TF_VAR_source_host: ${{ vars.SOURCE_HOST }}
+      TF_VAR_source_port: ${{ vars.SOURCE_PORT }}
+      TF_VAR_database_password: ${{ secrets.TF_VAR_DATABASE_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: init (S3 backend from backend.tf)
+        run: terraform init
+      - name: plan
+        id: plan
+        run: |
+          set +e
+          terraform plan -out=tfplan -no-color -lock-timeout=5m -detailed-exitcode > plan.txt 2>&1
+          code=$?
+          cat plan.txt
+          # 0 = no changes, 2 = changes, 1 = error
+          [ "$code" = 1 ] && exit 1
+          echo "changes=$([ "$code" = 2 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          exit 0
+      - name: Plan summary
+        run: |
+          {
+            echo "### terraform plan (${GITHUB_SHA::7})"
+            echo '```'
+            grep -E '^(Plan:|No changes)' plan.txt || echo "see job log"
+            echo '```'
+            echo '<details><summary>resource changes</summary>'
+            echo
+            echo '```'
+            grep -E '^  # ' plan.txt | head -200
+            echo '```'
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # only plans of main are deployable; PR plans are review-only
+      - name: Store plan for CD (main only)
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          CHANGES: ${{ steps.plan.outputs.changes }}
+        run: |
+          P="s3://${STATE_BUCKET}/plans/${GITHUB_SHA}"
+          # tfplan holds the DB password -> private, encrypted bucket; never a GitHub artifact
+          aws s3 cp tfplan              "$P/tfplan"              --sse AES256
+          aws s3 cp plan.txt            "$P/plan.txt"            --sse AES256
+          aws s3 cp .terraform.lock.hcl "$P/.terraform.lock.hcl" --sse AES256
+          printf '{"sha":"%s","run_id":"%s","created_at":"%s","changes":%s,"terraform":"%s"}\n' \
+            "$GITHUB_SHA" "$GITHUB_RUN_ID" "$(date -u +%FT%TZ)" "$CHANGES" "$TF_VERSION" \
+            > meta.json
+          aws s3 cp meta.json "$P/meta.json" --sse AES256
+          echo "::notice::Plan stored at $P. Apply it with CD - Terraform (sha ${GITHUB_SHA::7})."
+      - name: Remove local plan
+        if: always()
+        run: rm -f tfplan

@@ -1,7 +1,7 @@
 
 output "vpc_id" {
-  description = "ID of the stock pipeline VPC"
-  value       = aws_vpc.stock_pipeline.id
+  description = "ID of the tutoring pipeline VPC"
+  value       = aws_vpc.tutoring_pipeline.id
 }
 
 output "public_subnet_ids" {
@@ -24,7 +24,7 @@ output "public_subnet_b_id" {
 
 output "internet_gateway_id" {
   description = "ID of the Internet Gateway"
-  value       = aws_internet_gateway.stock_pipeline.id
+  value       = aws_internet_gateway.tutoring_pipeline.id
 }
 
 output "public_route_table_id" {

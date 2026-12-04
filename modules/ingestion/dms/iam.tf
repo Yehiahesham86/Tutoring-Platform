@@ -3,7 +3,7 @@ resource "aws_iam_role" "dms_s3_access" {
   # destroy also detaches policies attached outside Terraform
   force_detach_policies = true
 
-  name = "stock-pipeline-dms-s3-access"
+  name = "tutoring-pipeline-dms-s3-access"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -20,12 +20,12 @@ resource "aws_iam_role" "dms_s3_access" {
   })
 
   tags = {
-    Project = "StockDataPipeline"
+    Project = "TutoringPlatform"
   }
 }
 
 resource "aws_iam_role_policy" "dms_s3_access" {
-  name = "stock-pipeline-dms-s3-write"
+  name = "tutoring-pipeline-dms-s3-write"
   role = aws_iam_role.dms_s3_access.id
 
   policy = jsonencode(
@@ -79,7 +79,7 @@ resource "aws_iam_role" "dms_vpc" {
   })
 
   tags = {
-    Project = "StockDataPipeline"
+    Project = "TutoringPlatform"
   }
 }
 

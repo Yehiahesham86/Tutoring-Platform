@@ -107,7 +107,7 @@ table gold_referral_funnel
 				let
 				  Source = AmazonAthena.Databases("Simba Athena", null, []),
 				  #"Navigation 1" = Source{[Name = "AwsDataCatalog", Kind = "Database"]}[Data],
-				  #"Navigation 2" = #"Navigation 1"{[Name = "stock_gold", Kind = "Schema"]}[Data],
+				  #"Navigation 2" = #"Navigation 1"{[Name = "tutoring_gold", Kind = "Schema"]}[Data],
 				  #"Navigation 3" = #"Navigation 2"{[Name = "gold_referral_funnel", Kind = "Table"]}[Data]
 				in
 				  #"Navigation 3"

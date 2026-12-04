@@ -5,7 +5,7 @@ variable "aws_region" {
 }
 
 variable "bronze_bucket_name" {
-  description = "stock_price_s3_bronze_pipeline"
+  description = "Tutoring bronze bucket name"
   type        = string
-  default     = "stock-bronze-yh-toutoring-1345"
+  default     = "tutoring-bronze-yh-1345"
 }

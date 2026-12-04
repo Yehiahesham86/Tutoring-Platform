@@ -26,7 +26,7 @@ output "quarantine_bucket_name" {
   value = module.s3_quarantine.quarantine_bucket_name
 }
 
-# query in Athena: SELECT * FROM stock_quarantine.students
+# query in Athena: SELECT * FROM tutoring_quarantine.students
 output "quarantine_tables" {
   value = module.athena.quarantine_table_names
 }
@@ -39,7 +39,7 @@ output "gold_bucket_name" {
   value = module.s3_gold.gold_bucket_name
 }
 
-# query in Athena: SELECT * FROM stock_gold.gold_teacher_utilization_weekly
+# query in Athena: SELECT * FROM tutoring_gold.gold_teacher_utilization_weekly
 output "gold_database_name" {
   value = module.glue_data_catalog.gold_database_name
 }

@@ -12,10 +12,10 @@ overview, design and results see the [README](../README.md).
 
 ## 1. Business questions (Gold layer)
 
-1. **Teacher utilization**: completed vs. booked classes per teacher per week → `stock_gold.gold_teacher_utilization_weekly`
-2. **Cancellation & no-show rate**: by teacher and by cancel reason → `stock_gold.gold_cancellation_rates`
-3. **Net revenue per student**: purchases minus refunds → `stock_gold.gold_net_revenue_per_student`
-4. **Referral funnel**: invited → trial → converted (and expired) → `stock_gold.gold_referral_funnel`
+1. **Teacher utilization**: completed vs. booked classes per teacher per week → `tutoring_gold.gold_teacher_utilization_weekly`
+2. **Cancellation & no-show rate**: by teacher and by cancel reason → `tutoring_gold.gold_cancellation_rates`
+3. **Net revenue per student**: purchases minus refunds → `tutoring_gold.gold_net_revenue_per_student`
+4. **Referral funnel**: invited → trial → converted (and expired) → `tutoring_gold.gold_referral_funnel`
 
 Source tables (Postgres schema `app`): `teachers`, `students`,
 `class_bookings`, `payments`, `referrals`. The database and the data generator
@@ -34,7 +34,7 @@ AWS DMS  dms.t3.small, full load + CDC                  modules/ingestion/dms
 S3 Raw   raw/app/<table>/YYYY/MM/DD/*.parquet           modules/storage/s3_raw
    │  S3 ObjectCreated (.parquet) notification
    ▼
-SQS stock-raw-events  (+ DLQ after 5 tries)             modules/ingestion/s3_athena_trigger
+SQS tutoring-raw-events  (+ DLQ after 5 tries)             modules/ingestion/s3_athena_trigger
    │
    │   EventBridge Scheduler, rate(1 hour)              modules/orchestration/pipeline_run
    │        ▼
@@ -68,13 +68,13 @@ SQS stock-raw-events  (+ DLQ after 5 tries)             modules/ingestion/s3_ath
 
 | Layer | Where | Format | Written by |
 |---|---|---|---|
-| Raw | `s3://stock-raw-unique-yh-toutoring-1345/raw/app/<table>/` | DMS parquet (`Op`, `dms_ts`, source columns, `dms_change_seq`) | DMS |
-| Bronze | Glue DB `stock_bronze`, `s3://stock-bronze-yh-toutoring-1345/iceberg/` | Iceberg, append-only: every I/U/D event + `source_file`, `ingested_at` | trigger Lambda via Athena |
-| Silver | Glue DB `stock_silver`, `s3://stock-silver-yh-toutoring-1345/iceberg/` | Iceberg, 1 row per key (current state) | Spark job (MERGE) |
-| Quarantine | `s3://tutoring-quarantine-yh-toutoring-1345/<table>/window=<start>_<end>/`, Glue DB `stock_quarantine` | parquet + `dq_errors`, `run_id`, `quarantined_at`; expires after 30 days | Spark job |
-| Gold | Glue DB `stock_gold`, `s3://tutoring-gold-yh-toutoring-1345/iceberg/<schema>/<table>/<uuid>/` | Iceberg, rebuilt on every run | dbt-athena |
+| Raw | `s3://tutoring-raw-yh-1345/raw/app/<table>/` | DMS parquet (`Op`, `dms_ts`, source columns, `dms_change_seq`) | DMS |
+| Bronze | Glue DB `tutoring_bronze`, `s3://tutoring-bronze-yh-1345/iceberg/` | Iceberg, append-only: every I/U/D event + `source_file`, `ingested_at` | trigger Lambda via Athena |
+| Silver | Glue DB `tutoring_silver`, `s3://tutoring-silver-yh-1345/iceberg/` | Iceberg, 1 row per key (current state) | Spark job (MERGE) |
+| Quarantine | `s3://tutoring-quarantine-yh-1345/<table>/window=<start>_<end>/`, Glue DB `tutoring_quarantine` | parquet + `dq_errors`, `run_id`, `quarantined_at`; expires after 30 days | Spark job |
+| Gold | Glue DB `tutoring_gold`, `s3://tutoring-gold-yh-1345/iceberg/<schema>/<table>/<uuid>/` | Iceberg, rebuilt on every run | dbt-athena |
 
-The Silver job records each run in `stock_silver.etl_control`: the table, the
+The Silver job records each run in `tutoring_silver.etl_control`: the table, the
 Bronze snapshot window, the number of events read, and the number of good and
 bad rows.
 
@@ -98,7 +98,7 @@ pipeline-infra/
     │   ├── dms/                        replication instance, endpoints, task (app.% tables)
     │   └── s3_athena_trigger/          S3 → SQS (+DLQ), trigger Lambda (lambda_function.py)
     ├── trans_layer/
-    │   ├── glue_data_catalog/          Glue DBs stock_raw / stock_bronze / stock_silver / stock_gold / stock_quarantine
+    │   ├── glue_data_catalog/          Glue DBs tutoring_raw / tutoring_bronze / tutoring_silver / tutoring_gold / tutoring_quarantine
     │   ├── athena/                     workgroup, Bronze table DDL (tables.tf), quarantine tables (quarantine.tf)
     │   ├── lambda_trans/               catalog_manager Lambda (container image in ECR)
     │   ├── spark_ecs/                  Bronze → Silver: ECR image, ECS cluster + task definition, IAM
@@ -158,7 +158,7 @@ its folder changes.
 ```bash
 aws dms start-replication-task --start-replication-task-type start-replication \
   --replication-task-arn "$(aws dms describe-replication-tasks \
-     --filters Name=replication-task-id,Values=stock-pipeline-replication \
+     --filters Name=replication-task-id,Values=tutoring-pipeline-replication \
      --query 'ReplicationTasks[0].ReplicationTaskArn' --output text)"
 ```
 The source DB then shows an **active** replication slot
@@ -234,22 +234,22 @@ and referee email formats. The other rules catch data that the **pipeline
 itself** breaks, such as a bad cast, a wrong column mapping or a truncated
 file.
 
-### Reading the bad rows (Athena, workgroup `stock-pipeline-workgroup`)
+### Reading the bad rows (Athena, workgroup `tutoring-pipeline-workgroup`)
 ```sql
 -- every bad student row, newest first
 SELECT student_id, email, dq_errors, run_id, quarantined_at
-FROM stock_quarantine.students
+FROM tutoring_quarantine.students
 ORDER BY quarantined_at DESC;
 
 -- which rules fail most
 SELECT rule, count(*) AS bad_rows
-FROM stock_quarantine.payments CROSS JOIN UNNEST(dq_errors) AS t(rule)
+FROM tutoring_quarantine.payments CROSS JOIN UNNEST(dq_errors) AS t(rule)
 GROUP BY rule ORDER BY bad_rows DESC;
 
 -- which run window a row came from
-SELECT payment_id, currency, "$path" FROM stock_quarantine.payments;
+SELECT payment_id, currency, "$path" FROM tutoring_quarantine.payments;
 ```
-Or download them: `aws s3 cp s3://tutoring-quarantine-yh-toutoring-1345/students/ ./q --recursive`.
+Or download them: `aws s3 cp s3://tutoring-quarantine-yh-1345/students/ ./q --recursive`.
 
 ---
 
@@ -281,11 +281,11 @@ non-zero and the run ends in `SilverToGoldFailed`.
 
 ### Checking Gold (Athena)
 ```sql
-SELECT * FROM stock_gold.gold_teacher_utilization_weekly ORDER BY week_start DESC, teacher_id;
+SELECT * FROM tutoring_gold.gold_teacher_utilization_weekly ORDER BY week_start DESC, teacher_id;
 SELECT reason, sum(lost_classes) AS lost, sum(hard_deleted_classes) AS hard_deleted
-FROM stock_gold.gold_cancellation_rates GROUP BY reason;
-SELECT sum(net_revenue) FROM stock_gold.gold_net_revenue_per_student;
-SELECT * FROM stock_gold.gold_referral_funnel ORDER BY invite_month DESC;
+FROM tutoring_gold.gold_cancellation_rates GROUP BY reason;
+SELECT sum(net_revenue) FROM tutoring_gold.gold_net_revenue_per_student;
+SELECT * FROM tutoring_gold.gold_referral_funnel ORDER BY invite_month DESC;
 ```
 **Reconcile** each answer against the same question asked directly in the
 source Postgres (`make psql` in the source repo). Expect differences only for
@@ -296,7 +296,7 @@ rows still in quarantine and for changes DMS hasn't delivered yet.
 cd modules/trans_layer/dbt_gold/dbt
 python -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
-export AWS_REGION=us-east-1 GOLD_SCHEMA=stock_gold SILVER_SCHEMA=stock_silver BRONZE_SCHEMA=stock_bronze \
+export AWS_REGION=us-east-1 GOLD_SCHEMA=tutoring_gold SILVER_SCHEMA=tutoring_silver BRONZE_SCHEMA=tutoring_bronze \
        ATHENA_WORKGROUP=x ATHENA_RESULTS_LOCATION=s3://x/ GOLD_DATA_DIR=s3://x/
 dbt parse --profiles-dir . && dbt compile --profiles-dir .
 ```
@@ -308,8 +308,8 @@ credentials and the real workgroup.
 ## 7. Serving (Power BI, local, by hand)
 
 1. Install the Amazon Athena ODBC driver and create a DSN: `tutoring-gold`,
-   region `us-east-1`, workgroup `stock-pipeline-workgroup`, database
-   `stock_gold`.
+   region `us-east-1`, workgroup `tutoring-pipeline-workgroup`, database
+   `tutoring_gold`.
 2. In Power BI Desktop, use Get data → ODBC → `tutoring-gold` in Import mode.
 3. Refresh after a pipeline run that ends in `Done`.
 
@@ -391,7 +391,7 @@ QuickSight.
 | Symptom | Cause / fix |
 |---|---|
 | ECS shows no tasks | Normal: there is no ECS service. A task only runs during a pipeline run that loaded new files. Check the **Stopped** filter (tasks stay listed for about 1 hour), then `aws stepfunctions get-execution-history`; the RawToBronze output shows `{loaded, skipped, failed}`. |
-| Run ends `NoNewData` but data was changed | DMS hasn't written the CDC file yet, or the DMS task or Pinggy tunnel is down. Check `ApproximateNumberOfMessages` on `stock-raw-events`. |
+| Run ends `NoNewData` but data was changed | DMS hasn't written the CDC file yet, or the DMS task or Pinggy tunnel is down. Check `ApproximateNumberOfMessages` on `tutoring-raw-events`. |
 | `SilverToGoldFailed` | Read the dbt log stream: it names the failing model or test. To see failing rows, run the compiled test SQL from the log in Athena. A permission error means the dbt task role (`dbt_gold/iam.tf`) needs another Glue/S3 action. |
 | `assert_net_revenue_reconciles` fails | A payment or refund dropped out of a join. Check the `warn` output of the `payments.student_id` source test (orphan students) and the `refund_of` test. |
 | A step was green but the job crashed (old runs) | `ecs:runTask.sync` treats any stopped task as a success. Both ECS steps now check `$.Containers[0].ExitCode`. |

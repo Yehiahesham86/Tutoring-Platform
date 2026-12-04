@@ -5,6 +5,6 @@ variable "aws_region" {
 
 variable "raw_bucket_name" {
   type        = string
-  description = "stock_price_s3_raw_pipeline"
-  default     = "stock-raw-unique-yh-toutoring-1345"
+  description = "Tutoring raw bucket name"
+  default     = "tutoring-raw-yh-1345"
 }

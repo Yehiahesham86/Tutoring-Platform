@@ -1,9 +1,9 @@
 
-resource "aws_dms_replication_task" "stock" {
-  replication_task_id = "stock-pipeline-replication"
+resource "aws_dms_replication_task" "tutoring" {
+  replication_task_id = "tutoring-pipeline-replication"
   migration_type      = "full-load-and-cdc"
 
-  replication_instance_arn = aws_dms_replication_instance.stock.replication_instance_arn
+  replication_instance_arn = aws_dms_replication_instance.tutoring.replication_instance_arn
 
   source_endpoint_arn = aws_dms_endpoint.postgres_source.endpoint_arn
   target_endpoint_arn = aws_dms_s3_endpoint.s3_target.endpoint_arn
@@ -56,18 +56,18 @@ resource "aws_dms_replication_task" "stock" {
   start_replication_task = false
 
   tags = {
-    Name    = "stock-pipeline-replication"
-    Project = "StockDataPipeline"
+    Name    = "tutoring-pipeline-replication"
+    Project = "TutoringPlatform"
   }
 }
 
 output "replication_task_arn" {
-  description = "ARN of the stock replication task"
-  value       = aws_dms_replication_task.stock.replication_task_arn
+  description = "ARN of the tutoring replication task"
+  value       = aws_dms_replication_task.tutoring.replication_task_arn
 }
 
 output "replication_task_status" {
-  description = "Status of the stock replication task"
-  value       = aws_dms_replication_task.stock.status
+  description = "Status of the tutoring replication task"
+  value       = aws_dms_replication_task.tutoring.status
 }
 

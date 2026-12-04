@@ -1,65 +1,111 @@
 # CI/CD
 
-Two GitHub Actions workflows in `.github/workflows/`.
+```
+push / PR ──► CI ─ fmt+validate · pytest · dbt parse · docker build ×3 · gitleaks
+                     │ all green
+                     ▼
+               terraform plan  (role tutoring-github-plan: READ-ONLY)
+                     │ main only
+                     ▼
+     s3://tutoring-tfstate-yh-1345/plans/<sha>/  tfplan · plan.txt · lock file · meta.json
+                     │
+you: Run "CD - Terraform" (sha) ──► approve aws-prod ──► download that plan
+                     │                                    checkout that sha
+                     ▼
+               terraform apply tfplan   (role tutoring-github-deploy: admin)
+                     │   backend writes the live state: tutoring-platform/terraform.tfstate
+                     ▼
+     s3://…/deployments/<time>_<sha>/  tfplan · plan.txt · apply.log · terraform.tfstate · lock file
+     s3://…/deployments/latest.json    last successful deploy
+```
 
-## CI (`ci.yml`): every push to `main` and every pull request
+## CI (`ci.yml`): every push to `main`, every pull request, or run by hand
 
-| Job | What it checks | Needs AWS? |
+| Job | What it checks | AWS |
 |---|---|---|
-| Terraform fmt + validate | `terraform fmt -check -recursive`, `init -backend=false`, `validate` | no |
-| Spark transforms (pytest) | the 15 tests in `modules/trans_layer/spark_ecs/jobs/tests`, on PySpark 3.5.4 + Java 17 + Iceberg 1.6.1 (same versions as the job image), including the real Iceberg MERGE tests | no |
-| dbt parse (Gold) | `dbt parse` of the Gold project with dummy env vars (models, refs, sources and tests compile; no Athena connection) | no |
-| Build image ×3 | `docker build` of the Spark, dbt and catalog_manager images (no push), layer cache in GitHub Actions | no |
-| Secret scan | gitleaks over the pushed commits | no |
+| Terraform fmt + validate | `fmt -check`, `init -backend=false`, `validate` for the root and `bootstrap/` | none |
+| Spark transforms (pytest) | the 15 tests on PySpark 3.5.4 + Java 17 + Iceberg 1.6.1 (same as the job image), including real Iceberg MERGE | none |
+| dbt parse (Gold) | Gold models, refs, sources and tests compile (dummy env, no Athena connection) | none |
+| Build image ×3 | the Spark, dbt and catalog_manager images build (no push) | none |
+| Secret scan | gitleaks over the pushed commits | none |
+| **Terraform plan** | real `terraform plan` against AWS + the S3 state, after all the checks above pass. Result in the job summary. **On main** the saved plan goes to `plans/<sha>/` | read-only role |
 
-CI has no AWS credentials, so a pull request cannot change or read the AWS account.
+- The plan job is **skipped** until the variable `AWS_PLAN_ROLE_ARN` exists, and
+  for pull requests from forks (they get no secrets or OIDC token).
+- The plan job can't change AWS: `tutoring-github-plan` has `ReadOnlyAccess` plus
+  only the state lock and `plans/` upload. That matters because PR code runs in
+  it. It does read the state, which contains the DB password, so only people
+  you trust should be able to push branches.
+- PR plans are only for review. Only plans of commits on `main` are stored and
+  deployable.
+- A main run is never cancelled by a newer push. A killed plan could leave the
+  state lock behind.
 
-## CD (`cd.yml`): manual, plan, then a gated apply
+## CD (`cd.yml`): manual, applies the CI plan unchanged
 
-Run it from Actions → **CD - Terraform** → *Run workflow*. Inputs:
-`source_host` and `source_port` (the Pinggy tunnel changes every session),
-plus `apply` (default false).
+Actions → **CD - Terraform** → Run workflow (from `main`). Optional input:
+`sha`. Empty means the latest commit on main.
 
-1. **plan** always runs `terraform plan` against the S3 state backend.
-2. **apply** runs only when `apply = true` and a reviewer approves the
-   `aws-prod` environment. It plans again and applies that saved plan.
-   Plan files never leave the runner, because they hold the DB password.
+1. **Approval first:** the job uses environment `aws-prod`, so nothing runs
+   until a reviewer approves. Only after that can the job get the admin
+   role: its trust policy accepts only `environment:aws-prod`.
+2. It checks that the commit is on `main`, then checks out **that commit**.
+   Images are built from the same code the plan was made from.
+3. It downloads `plans/<sha>/`: the plan, its text, and the provider lock file
+   (`init -lockfile=readonly`, so the same provider versions as the plan).
+4. `terraform apply tfplan`. There is no new plan and no `-auto-approve`: the
+   saved plan is the approval.
+5. It **archives** to `deployments/<UTC time>_<sha>/`: the applied `tfplan`,
+   `plan.txt`, `apply.log`, a `terraform.tfstate` snapshot taken after the
+   apply, the lock file and `deployment.json`. This also happens when the apply
+   fails, so the log is kept. `deployments/latest.json` moves only on success:
+   it is the answer to "what is deployed right now?".
+6. Local copies of the plan and state are deleted from the runner.
 
-The root module has **no backend block**, so local runs from the DevPod still
-work. CD adds a backend at run time in `backend_ci.tf` (git-ignored), through
-`.github/actions/tf-init`.
+The live state is written by the S3 backend itself during apply. The snapshot
+in `deployments/` is an extra copy per deploy. Versioning in the bucket also
+keeps every earlier version of the live state.
 
-### One-time setup (not done yet: CD fails fast until it is)
+### Why plan files never go to GitHub artifacts
+`tfplan` and the state hold the DB password in plain text. They stay in the
+state bucket: private, SSE encrypted, TLS-only. Saved plans expire after 30
+days and deploy archives after 365 (`bootstrap/` lifecycle rules).
 
-1. **State bucket.** Create an S3 bucket for Terraform state, for example
-   `tutoring-tfstate-<suffix>`, with versioning, SSE and public access blocked.
-   Locking uses the S3 native lockfile (`use_lockfile`), so DynamoDB is not
-   needed.
-2. **Move state into it.** Today there is no usable state: the local
-   `terraform.tfstate` is 0 bytes. Either import the live resources, or destroy
-   them and apply fresh through CD. Without this step a plan wants to create
-   everything, and the apply fails on `EntityAlreadyExists`.
-3. **GitHub OIDC in AWS.** Add the identity provider
-   `token.actions.githubusercontent.com` (audience `sts.amazonaws.com`) and a
-   role `tutoring-github-deploy`. Its trust policy must be limited to this repo:
-   ```json
-   "Condition": {
-     "StringEquals": { "token.actions.githubusercontent.com:aud": "sts.amazonaws.com" },
-     "StringLike":   { "token.actions.githubusercontent.com:sub": "repo:Yehiahesham86/Tutoring-Platform:*" }
-   }
-   ```
-   Give it the permissions Terraform needs (S3, Glue, Athena, Lambda, SQS, ECS,
-   ECR, IAM, DMS, EC2/VPC, Step Functions, Scheduler, Logs) plus read/write on
-   the state bucket. No long-lived access keys are stored in GitHub.
-4. **GitHub settings** (Settings → Secrets and variables → Actions):
-   - variables: `AWS_DEPLOY_ROLE_ARN`, `TF_STATE_BUCKET`, and optionally
-     `TF_STATE_LOCK_TABLE` if you prefer a DynamoDB lock
+### Stale plan
+Terraform refuses a saved plan when the state changed after it was made
+(`Saved plan is stale`): another apply happened, or the DevPod applied. Make a
+fresh one with Actions → CI → Run workflow on `main`, then run CD again. The
+same applies when the Pinggy tunnel address changed: update the variables and
+re-run CI.
+
+## One-time setup (CD fails fast and the CI plan is skipped until it is done)
+
+1. **Bootstrap** (DevPod, admin credentials):
+   `cd bootstrap && terraform init && terraform plan -out tfplan && terraform apply tfplan`.
+   This creates the state bucket, the OIDC provider, and the roles
+   `tutoring-github-plan` and `tutoring-github-deploy`.
+2. **Main root on the new backend:** `terraform init -reconfigure` (the local
+   state is empty). Before the first apply, remove the old `stock-*`
+   resources: [STATE.md scenario 3](STATE.md#3-resources-exist-in-aws-but-not-in-the-state).
+3. **GitHub** (Settings → Secrets and variables → Actions):
+   - variables: `AWS_PLAN_ROLE_ARN` and `AWS_DEPLOY_ROLE_ARN`
+     (`terraform -chdir=bootstrap output`), plus `SOURCE_HOST` and `SOURCE_PORT`
+     (the Pinggy address; update it when the tunnel restarts, e.g.
+     `gh variable set SOURCE_PORT --body 12345`)
    - secret: `TF_VAR_DATABASE_PASSWORD`
    - environment `aws-prod` with yourself as required reviewer
-5. After an apply, start the DMS task by hand. Terraform creates it stopped
+4. After an apply, start the DMS task by hand. Terraform creates it stopped
    (see [RUNBOOK](RUNBOOK.md)).
 
-### Cost note
-CD only runs when you start it. Every apply builds and pushes 3 images to ECR
-(about 2 GB in total, over the 500 MB free tier), so run `terraform destroy`
-when you are done.
+## Useful commands
+```bash
+B=s3://tutoring-tfstate-yh-1345
+aws s3 cp $B/deployments/latest.json -          # what is deployed
+aws s3 ls $B/deployments/                       # deploy history
+aws s3 cp $B/plans/<sha>/plan.txt -             # what a commit would change
+```
+
+## Cost
+A few KB per plan or deploy in S3: about $0. Every apply that changes an
+image builds and pushes it to ECR (about 2 GB in total, over the 500 MB free
+tier), so run `terraform destroy` when you are done.

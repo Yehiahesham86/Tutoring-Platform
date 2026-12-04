@@ -7,7 +7,7 @@ push / PR ──► CI ─ fmt+validate · pytest · dbt parse · docker build �
                terraform plan  (role tutoring-github-plan: READ-ONLY)
                      │ main only
                      ▼
-     s3://tutoring-tfstate-yh-1345/plans/<sha>/  tfplan · plan.txt · lock file · meta.json
+     s3://tutoring-tfstate-yh-1345/plans/<sha>/  tfplan · plan.txt · lock file · meta.json · build-artifacts.tar.gz
                      │
 you: Run "CD - Terraform" (sha) ──► approve aws-prod ──► download that plan
                      │                                    checkout that sha
@@ -51,8 +51,13 @@ Actions → **CD - Terraform** → Run workflow (from `main`). Optional input:
    role: its trust policy accepts only `environment:aws-prod`.
 2. It checks that the commit is on `main`, then checks out **that commit**.
    Images are built from the same code the plan was made from.
-3. It downloads `plans/<sha>/`: the plan, its text, and the provider lock file
-   (`init -lockfile=readonly`, so the same provider versions as the plan).
+3. It downloads `plans/<sha>/`: the plan, its text, the provider lock file
+   (`init -lockfile=readonly`, so the same provider versions as the plan) and
+   `build-artifacts.tar.gz`. That archive holds the files the plan *built*,
+   such as the Lambda zip from `archive_file`. They're git-ignored, so a fresh
+   checkout doesn't have them, and the plan pinned their hash.
+   Credentials are never saved in the plan: the ECR login is an `ephemeral`
+   value, fetched again at apply by the deploy role.
 4. `terraform apply tfplan`. There is no new plan and no `-auto-approve`: the
    saved plan is the approval.
 5. It **archives** to `deployments/<UTC time>_<sha>/`: the applied `tfplan`,

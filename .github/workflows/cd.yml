@@ -110,6 +110,13 @@ jobs:
           aws s3 cp "$P/plan.txt" plan.txt
           aws s3 cp "$P/.terraform.lock.hcl" .terraform.lock.hcl   # same provider versions as the plan
           aws s3 cp "$P/meta.json" meta.json
+          # build outputs of the plan (e.g. Lambda zips); same bytes as the plan hashed
+          if aws s3 cp "$P/build-artifacts.tar.gz" build-artifacts.tar.gz; then
+            tar -xzvf build-artifacts.tar.gz && rm build-artifacts.tar.gz
+          else
+            echo "::error::$P has no build-artifacts.tar.gz (plan made before this step existed). Re-run CI on main for a fresh plan."
+            exit 1
+          fi
           cat meta.json
           {
             echo "### Applying plan of ${SHA::7}"

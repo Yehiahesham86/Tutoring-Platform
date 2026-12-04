@@ -248,6 +248,12 @@ jobs:
           aws s3 cp tfplan              "$P/tfplan"              --sse AES256
           aws s3 cp plan.txt            "$P/plan.txt"            --sse AES256
           aws s3 cp .terraform.lock.hcl "$P/.terraform.lock.hcl" --sse AES256
+          # files the plan BUILT (archive_file zips, git-ignored): CD's fresh checkout
+          # doesn't have them, and the plan pinned their hash -> ship the exact bytes
+          git ls-files -z --others --ignored --exclude-standard -- '*.zip' \
+            | tar --null -czf build-artifacts.tar.gz -T -
+          tar -tzf build-artifacts.tar.gz
+          aws s3 cp build-artifacts.tar.gz "$P/build-artifacts.tar.gz" --sse AES256
           printf '{"sha":"%s","run_id":"%s","created_at":"%s","changes":%s,"terraform":"%s"}\n' \
             "$GITHUB_SHA" "$GITHUB_RUN_ID" "$(date -u +%FT%TZ)" "$CHANGES" "$TF_VERSION" \
             > meta.json

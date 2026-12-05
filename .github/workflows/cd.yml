@@ -1,7 +1,9 @@
 # CD: manual only (Actions -> "CD - Terraform" -> Run workflow).
 #
 # Applies EXACTLY the plan that CI made and reviewed for a commit on main:
-#   1. download s3://<state>/plans/<sha>/  (tfplan, plan.txt, lock file)
+#   1. download the NEWEST s3://<state>/plans/<UTC time>_<sha>/ of that commit
+#      (tfplan, plan.txt, lock file). Empty input = head of main, not
+#      plans/latest.json: you deploy what main is now, never an older commit by accident
 #   2. check out that same commit (docker images are built from its code)
 #   3. wait for approval of the `aws-prod` environment (required reviewer)
 #   4. terraform apply tfplan          (no new plan, no -auto-approve)
@@ -103,12 +105,25 @@ jobs:
         run: aws sts get-caller-identity --query Arn --output text
 
       - name: Download plan made by CI
+        id: plan
         env:
           SHA: ${{ steps.sha.outputs.sha }}
         run: |
-          P="s3://${STATE_BUCKET}/plans/${SHA}"
-          aws s3 cp "$P/tfplan" tfplan \
-            || { echo "::error::No plan at $P. Run CI on main for this commit (Actions -> CI -> Run workflow)."; exit 1; }
+          # folders are <UTC time>_<sha>/ -> newest plan of this commit = last in sort order
+          # (exact pattern: <time>_bootstrap_<sha>/ and <time>_destroy_<sha>/ never match)
+          DIR=$(aws s3api list-objects-v2 --bucket "$STATE_BUCKET" --prefix plans/ --delimiter / \
+                  --query 'CommonPrefixes[].Prefix' --output text \
+                | tr '\t' '\n' | sed 's#^plans/##' \
+                | grep -E "^[0-9]{8}T[0-9]{6}Z_${SHA}/$" | sort | tail -1 || true)
+          if [ -z "$DIR" ]; then
+            echo "::error::No plan for ${SHA::7} in s3://${STATE_BUCKET}/plans/. Run CI on main for this commit (Actions -> CI -> Run workflow)."
+            aws s3 cp "s3://${STATE_BUCKET}/plans/latest.json" - 2>/dev/null | sed 's/^/newest stored plan: /' || true
+            exit 1
+          fi
+          P="s3://${STATE_BUCKET}/plans/${DIR%/}"
+          echo "path=$P" >> "$GITHUB_OUTPUT"
+          echo "Using $P"
+          aws s3 cp "$P/tfplan" tfplan
           aws s3 cp "$P/plan.txt" plan.txt
           aws s3 cp "$P/.terraform.lock.hcl" .terraform.lock.hcl   # same provider versions as the plan
           aws s3 cp "$P/meta.json" meta.json
@@ -122,6 +137,7 @@ jobs:
           cat meta.json
           {
             echo "### Applying plan of ${SHA::7}"
+            echo "Plan folder: $P"
             echo '```'
             grep -E '^(Plan:|No changes)' plan.txt || true
             echo '```'
@@ -146,6 +162,7 @@ jobs:
         env:
           SHA: ${{ steps.sha.outputs.sha }}
           OUTCOME: ${{ steps.apply.outcome }}
+          PLAN_PATH: ${{ steps.plan.outputs.path }}
         run: |
           TS=$(date -u +%Y%m%dT%H%M%SZ)
           D="s3://${STATE_BUCKET}/deployments/${TS}_${SHA}"
@@ -153,8 +170,8 @@ jobs:
           for f in tfplan plan.txt apply.log terraform.tfstate .terraform.lock.hcl meta.json; do
             [ -s "$f" ] && aws s3 cp "$f" "$D/$f" --sse AES256
           done
-          printf '{"sha":"%s","outcome":"%s","deployed_at":"%s","run_id":"%s","actor":"%s","path":"%s"}\n' \
-            "$SHA" "$OUTCOME" "$(date -u +%FT%TZ)" "$GITHUB_RUN_ID" "$GITHUB_ACTOR" "$D" > deployment.json
+          printf '{"sha":"%s","outcome":"%s","deployed_at":"%s","run_id":"%s","actor":"%s","path":"%s","plan":"%s"}\n' \
+            "$SHA" "$OUTCOME" "$(date -u +%FT%TZ)" "$GITHUB_RUN_ID" "$GITHUB_ACTOR" "$D" "$PLAN_PATH" > deployment.json
           aws s3 cp deployment.json "$D/deployment.json" --sse AES256
           # latest.json only moves on success = what is actually deployed
           if [ "$OUTCOME" = success ]; then

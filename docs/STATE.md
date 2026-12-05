@@ -9,7 +9,7 @@
 | Locking | S3 native lockfile (`use_lockfile = true`, Terraform ≥ 1.10), writes `<key>.tflock` | Two applies at once (DevPod + CD) would corrupt the state. No DynamoDB table needed |
 | History | Bucket versioning. Old versions are kept 90 days, and the newest 20 are always kept | Roll back a corrupted state or one damaged by a bad apply |
 | Protection | SSE-S3, public access blocked, ACLs off, TLS-only bucket policy, `prevent_destroy` | The state has the DB password in plain text (DMS endpoint) |
-| Saved plans | CI stores the plan of each `main` commit in `plans/<sha>/`; CD applies exactly that file | What was reviewed is what gets applied |
+| Saved plans | CI stores the plan of each `main` commit in `plans/<UTC time>_<sha>/`; CD applies the newest one of the chosen commit | What was reviewed is what gets applied |
 | Deploy archive | CD writes `deployments/<time>_<sha>/` (tfplan, plan.txt, apply.log, state snapshot, lock file) + `deployments/latest.json` | Audit trail: which commit made which state, and what is live now |
 | CI/CD access | `bootstrap/` creates 2 GitHub OIDC roles: `tutoring-github-plan` (ReadOnlyAccess + lock + plans/, for main and PRs) and `tutoring-github-deploy` (admin, only for the approved `aws-prod` environment) | No AWS keys in GitHub; PR code never gets write rights |
 | Cost | A few KB of objects plus requests | ~$0 |

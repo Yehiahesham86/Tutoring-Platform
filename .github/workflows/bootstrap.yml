@@ -76,6 +76,7 @@ jobs:
       ROLE_ARN: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/tutoring-github-plan
     outputs:
       changes: ${{ steps.plan.outputs.changes }}
+      plan_path: ${{ steps.store.outputs.plan_path }}
     steps:
       - uses: actions/checkout@v4
 
@@ -117,9 +118,11 @@ jobs:
           exit 0
 
       - name: Store plan for apply
+        id: store
         if: steps.plan.outputs.changes == 'true'
         run: |
-          P="s3://${STATE_BUCKET}/plans/bootstrap-${GITHUB_SHA}"
+          P="s3://${STATE_BUCKET}/plans/$(date -u +%Y%m%dT%H%M%SZ)_bootstrap_${GITHUB_SHA}"
+          echo "plan_path=$P" >> "$GITHUB_OUTPUT"   # job apply downloads exactly this folder
           aws s3 cp tfplan              "$P/tfplan"              --sse AES256
           aws s3 cp plan.txt            "$P/plan.txt"            --sse AES256
           aws s3 cp .terraform.lock.hcl "$P/.terraform.lock.hcl" --sse AES256
@@ -149,8 +152,9 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Download plan
+        env:
+          P: ${{ needs.plan.outputs.plan_path }}
         run: |
-          P="s3://${STATE_BUCKET}/plans/bootstrap-${GITHUB_SHA}"
           aws s3 cp "$P/tfplan" tfplan
           aws s3 cp "$P/plan.txt" plan.txt
           aws s3 cp "$P/.terraform.lock.hcl" .terraform.lock.hcl

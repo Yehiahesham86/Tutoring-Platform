@@ -9,7 +9,8 @@
 #   secrets    gitleaks: the PR's commits, or the files of the commit (after Bootstrap)
 #   plan       terraform plan against real AWS with a READ-ONLY role (after all
 #              checks pass). On main the saved plan is stored in the state bucket
-#              (s3://<state>/plans/<sha>/) for CD to apply unchanged.
+#              (s3://<state>/plans/<UTC time>_<sha>/, + plans/latest.json) for CD
+#              to apply unchanged.
 #              Skipped until the repo variable AWS_ACCOUNT_ID is set (docs/CICD.md).
 name: CI
 
@@ -279,7 +280,10 @@ jobs:
         env:
           CHANGES: ${{ steps.plan.outputs.changes }}
         run: |
-          P="s3://${STATE_BUCKET}/plans/${SHA}"
+          # <UTC time>_<sha>: sorts by date; a re-run for the same commit gets its own
+          # folder and CD takes the newest one of that commit
+          TS=$(date -u +%Y%m%dT%H%M%SZ)
+          P="s3://${STATE_BUCKET}/plans/${TS}_${SHA}"
           # tfplan holds the DB password -> private, encrypted bucket; never a GitHub artifact
           aws s3 cp tfplan              "$P/tfplan"              --sse AES256
           aws s3 cp plan.txt            "$P/plan.txt"            --sse AES256
@@ -290,10 +294,11 @@ jobs:
             | tar --null -czf build-artifacts.tar.gz -T -
           tar -tzf build-artifacts.tar.gz
           aws s3 cp build-artifacts.tar.gz "$P/build-artifacts.tar.gz" --sse AES256
-          printf '{"sha":"%s","run_id":"%s","created_at":"%s","changes":%s,"terraform":"%s"}\n' \
-            "$SHA" "$GITHUB_RUN_ID" "$(date -u +%FT%TZ)" "$CHANGES" "$TF_VERSION" \
+          printf '{"sha":"%s","run_id":"%s","created_at":"%s","changes":%s,"terraform":"%s","path":"%s"}\n' \
+            "$SHA" "$GITHUB_RUN_ID" "$(date -u +%FT%TZ)" "$CHANGES" "$TF_VERSION" "$P" \
             > meta.json
           aws s3 cp meta.json "$P/meta.json" --sse AES256
+          aws s3 cp meta.json "s3://${STATE_BUCKET}/plans/latest.json" --sse AES256   # newest main plan
           echo "::notice::Plan stored at $P. Apply it with CD - Terraform (sha ${SHA::7})."
       - name: Remove local plan
         if: always()

@@ -4,7 +4,7 @@
 #
 #   job destroy-plan  read-only plan role, no approval: terraform plan -destroy,
 #                     job summary lists every resource, plan stored at
-#                     s3://<state>/plans/destroy-<run_id>/
+#                     s3://<state>/plans/<UTC time>_destroy_<sha>/
 #   job destroy       waits for aws-prod approval -> READ THE PLAN FIRST.
 #                     Deploy role applies EXACTLY that saved destroy plan,
 #                     archives it to deployments/<time>_destroy_<sha>/.
@@ -98,7 +98,7 @@ jobs:
       - name: Store destroy plan
         id: store
         run: |
-          P="s3://${STATE_BUCKET}/plans/destroy-${GITHUB_RUN_ID}"
+          P="s3://${STATE_BUCKET}/plans/$(date -u +%Y%m%dT%H%M%SZ)_destroy_${GITHUB_SHA}"
           aws s3 cp tfplan              "$P/tfplan"              --sse AES256
           aws s3 cp plan.txt            "$P/plan.txt"            --sse AES256
           aws s3 cp .terraform.lock.hcl "$P/.terraform.lock.hcl" --sse AES256

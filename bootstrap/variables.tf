@@ -19,7 +19,7 @@ variable "state_key" {
 }
 
 variable "plan_retention_days" {
-  description = "Days a saved CI plan (plans/<sha>/) is kept; older plans are stale anyway"
+  description = "Days a saved CI plan (plans/<time>_<sha>/) is kept; older plans are stale anyway"
   type        = number
   default     = 30
 }

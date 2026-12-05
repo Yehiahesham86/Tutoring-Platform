@@ -13,7 +13,7 @@ PR / manual ──►  CI ─ fmt+validate · pytest · dbt parse · docker buil
                terraform plan  (role tutoring-github-plan: READ-ONLY)
                      │ main only
                      ▼
-     s3://tutoring-tfstate-yh-1345/plans/<sha>/  tfplan · plan.txt · lock file · meta.json · build-artifacts.tar.gz
+     s3://tutoring-tfstate-yh-1345/plans/<UTC time>_<sha>/  tfplan · plan.txt · lock file · meta.json · build-artifacts.tar.gz
                      │
 you: Run "CD - Terraform" (sha) ──► approve aws-prod ──► download that plan
                      │                                    checkout that sha
@@ -58,7 +58,7 @@ commit under test is `github.sha`; it is also the `<sha>` of the stored plan.
 | dbt parse (Gold) | Gold models, refs, sources and tests compile (dummy env, no Athena connection) | none |
 | Build image ×3 | the Spark, dbt and catalog_manager images build (no push) | none |
 | Secret scan | gitleaks CLI 8.21.2 (checksum verified). For PRs it scans the PR's commits; otherwise every file of the commit. CLI = pinned + checksum verified, no gitleaks-action license | none |
-| **Terraform plan** | real `terraform plan` against AWS + the S3 state, after all the checks above pass. Result in the job summary. **On main** the saved plan goes to `plans/<sha>/` | read-only role |
+| **Terraform plan** | real `terraform plan` against AWS + the S3 state, after all the checks above pass. Result in the job summary. **On main** the saved plan goes to `plans/<UTC time>_<sha>/` (+ `plans/latest.json` = newest) | read-only role |
 
 - The plan job is **skipped** until the repo variable `AWS_ACCOUNT_ID` exists, and
   for pull requests from forks (they get no secrets or OIDC token).
@@ -81,7 +81,7 @@ Actions → **CD - Terraform** → Run workflow (from `main`). Optional input:
    role: its trust policy accepts only `environment:aws-prod`.
 2. It checks that the commit is on `main`, then checks out **that commit**.
    Images are built from the same code the plan was made from.
-3. It downloads `plans/<sha>/`: the plan, its text, the provider lock file
+3. It downloads the newest `plans/<UTC time>_<sha>/` of that commit (a CI re-run makes a new folder): the plan, its text, the provider lock file
    (`init -lockfile=readonly`, so the same provider versions as the plan) and
    `build-artifacts.tar.gz`. That archive holds the files the plan *built*,
    such as the Lambda zip from `archive_file`. They're git-ignored, so a fresh
@@ -108,7 +108,7 @@ from `main` → confirm with exactly `destroy Tutoring-Platform`. One run, two j
 
 1. **destroy-plan** runs with the read-only plan role and needs no approval.
    It runs `terraform plan -destroy`. The job summary lists every resource that
-   will be destroyed. The plan is stored at `plans/destroy-<run_id>/`.
+   will be destroyed. The plan is stored at `plans/<UTC time>_destroy_<sha>/`.
 2. **destroy** waits for the `aws-prod` approval. **Read the summary of job 1
    first.** Then it applies exactly that saved plan with the deploy role and
    archives it to `deployments/<time>_destroy_<sha>/`. On success,
@@ -177,7 +177,8 @@ Order: Bootstrap workflow → GitHub variables/secret/environment → push to ma
 B=s3://tutoring-tfstate-yh-1345
 aws s3 cp $B/deployments/latest.json -          # what is deployed
 aws s3 ls $B/deployments/                       # deploy history
-aws s3 cp $B/plans/<sha>/plan.txt -             # what a commit would change
+aws s3 cp $B/plans/latest.json -                # newest stored plan (sha + folder)
+aws s3 cp $B/plans/<time>_<sha>/plan.txt -      # what a commit would change
 ```
 
 ## Cost

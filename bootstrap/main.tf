@@ -3,7 +3,7 @@
 # with the pipeline. Creates what the main root's backend needs:
 #   - S3 bucket for Terraform state (versioned, encrypted, TLS-only, private)
 #     layout:  tutoring-platform/terraform.tfstate (+ .tflock)  live state
-#              plans/<sha>/                    CI plan of a main commit (expires)
+#              plans/<time>_<sha>/             CI plan of a main commit (expires)
 #              deployments/<time>_<sha>/       what CD applied + state snapshot
 #              deployments/latest.json         last successful deploy
 #   - GitHub OIDC provider + plan role (CI) + deploy role (CD), optional

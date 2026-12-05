@@ -8,11 +8,16 @@
 #          No changes -> done in ~1 min.
 #   apply  ONLY if bootstrap/ changes: waits for aws-prod approval, deploy role
 #          applies exactly that saved plan.
+#   adopt  ONLY if s3://<bucket>/bootstrap/terraform.tfstate is missing (automatic,
+#          no keys): job plan imports the existing bucket/roles into a local state
+#          and plans; adopt waits for aws-prod approval, imports + plans again,
+#          applies only if the plan has the same fingerprint and deletes nothing,
+#          then moves the state into the bucket. Needs the roles to exist (OIDC).
 #          Careful: the deploy role here edits its OWN trust policy. A wrong
 #          trust change locks CI/CD out -> fix it in the IAM console.
 #
-# mode = setup (manual only, job setup): the one-time first run / adopt, with
-# static access keys of environment `aws-bootstrap` (no OIDC role exists yet).
+# mode = setup (manual only, job setup): only when the OIDC roles do NOT exist
+# (true first run), with static access keys of environment `aws-bootstrap`.
 # Delete the key afterwards.
 #   first run   bucket missing  -> apply with local state -> migrate state into the bucket
 #   adopt       bucket exists, no bootstrap state -> import, apply, migrate
@@ -77,6 +82,8 @@ jobs:
     outputs:
       changes: ${{ steps.plan.outputs.changes }}
       plan_path: ${{ steps.store.outputs.plan_path }}
+      mode: ${{ steps.mode.outputs.mode }}
+      fingerprint: ${{ steps.plan.outputs.fingerprint }}
     steps:
       - uses: actions/checkout@v4
 
@@ -85,10 +92,18 @@ jobs:
           role-to-assume: ${{ env.ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Bootstrap state must exist
+      # state in S3 -> normal plan. Missing (lost, deleted, or a first run that
+      # never migrated it) -> adopt: import what exists into a LOCAL state and
+      # plan here (read-only); job adopt applies it after approval.
+      - name: Detect bootstrap state
+        id: mode
         run: |
-          aws s3api head-object --bucket "$STATE_BUCKET" --key "$BOOTSTRAP_KEY" >/dev/null 2>&1 \
-            || { echo "::error::No s3://$STATE_BUCKET/$BOOTSTRAP_KEY. Run Bootstrap by hand once with mode = setup (adopt = true if the bucket exists, docs/STATE.md scenario 9)."; exit 1; }
+          if aws s3api head-object --bucket "$STATE_BUCKET" --key "$BOOTSTRAP_KEY" >/dev/null 2>&1; then
+            echo "mode=remote" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=adopt" >> "$GITHUB_OUTPUT"
+            echo "::warning::No s3://$STATE_BUCKET/$BOOTSTRAP_KEY -> adopt: import existing bucket + roles, plan here, job adopt applies after aws-prod approval and moves the state into the bucket."
+          fi
 
       - uses: hashicorp/setup-terraform@v3
         with:
@@ -96,10 +111,20 @@ jobs:
           terraform_wrapper: false
 
       - name: init
-        run: terraform init
+        env:
+          MODE: ${{ steps.mode.outputs.mode }}
+        run: |
+          if [ "$MODE" = adopt ]; then mv backend.tf backend.tf.off; fi   # local state for now
+          terraform init
+
+      - name: Import existing resources (adopt)
+        if: steps.mode.outputs.mode == 'adopt'
+        run: bash ../.github/scripts/bootstrap-import.sh
 
       - name: plan
         id: plan
+        env:
+          MODE: ${{ steps.mode.outputs.mode }}
         run: |
           set +e
           # -lock=false: the plan role may only lock the ROOT state; a plan changes nothing
@@ -107,19 +132,32 @@ jobs:
           code=$?
           cat plan.txt
           [ "$code" = 1 ] && exit 1
-          echo "changes=$([ "$code" = 2 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          set -e
+          if [ "$MODE" = adopt ]; then
+            # job apply is for the remote state only; adopt has its own job
+            echo "changes=false" >> "$GITHUB_OUTPUT"
+            bash ../.github/scripts/plan-fingerprint.sh tfplan
+          else
+            echo "changes=$([ "$code" = 2 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          fi
           {
-            echo "### bootstrap plan (${GITHUB_SHA::7})"
+            echo "### bootstrap plan (${GITHUB_SHA::7}, state: $MODE)"
             echo '```'
             grep -E '^(Plan:|No changes)' plan.txt || echo "see job log"
             echo '```'
-            [ "$code" = 2 ] && echo "Changes -> job **apply** waits for aws-prod approval. Read the plan first."
+            if [ "$MODE" = adopt ]; then
+              echo "No bootstrap state in S3 -> job **adopt** waits for aws-prod approval, re-plans, applies only if its plan equals this one, then moves the state into the bucket."
+              echo '<details><summary>resource changes</summary>'; echo; echo '```'
+              grep -E '^  # ' plan.txt | head -100
+              echo '```'; echo '</details>'
+            elif [ "$code" = 2 ]; then
+              echo "Changes -> job **apply** waits for aws-prod approval. Read the plan first."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
-          exit 0
 
       - name: Store plan for apply
         id: store
-        if: steps.plan.outputs.changes == 'true'
+        if: steps.mode.outputs.mode == 'remote' && steps.plan.outputs.changes == 'true'
         run: |
           P="s3://${STATE_BUCKET}/plans/$(date -u +%Y%m%dT%H%M%SZ)_bootstrap_${GITHUB_SHA}"
           echo "plan_path=$P" >> "$GITHUB_OUTPUT"   # job apply downloads exactly this folder
@@ -169,6 +207,89 @@ jobs:
 
       - name: apply saved plan
         run: terraform apply -no-color -lock-timeout=5m tfplan
+
+      - name: Remove local plan
+        if: always()
+        working-directory: .
+        run: rm -f bootstrap/tfplan
+
+  # no bootstrap state in S3: import + apply + move the state into the bucket,
+  # with the deploy role after approval (no static keys). The local state can't
+  # be handed over from job plan (the bucket may not even exist), so this job
+  # imports and plans again and refuses to apply unless the plan is the same
+  # one the reviewer saw (fingerprint) and deletes nothing.
+  adopt:
+    name: bootstrap adopt (approval)
+    needs: plan
+    if: needs.plan.outputs.mode == 'adopt'
+    runs-on: ubuntu-24.04
+    environment: aws-prod
+    defaults:
+      run:
+        working-directory: bootstrap
+    env:
+      ROLE_ARN: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/tutoring-github-deploy
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: State still missing?
+        id: still
+        run: |
+          # another run may have adopted while this one waited for approval
+          if aws s3api head-object --bucket "$STATE_BUCKET" --key "$BOOTSTRAP_KEY" >/dev/null 2>&1; then
+            echo "::notice::Bootstrap state exists now; nothing to adopt."
+            echo "missing=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "missing=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: hashicorp/setup-terraform@v3
+        if: steps.still.outputs.missing == 'true'
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: init (local state)
+        if: steps.still.outputs.missing == 'true'
+        run: |
+          mv backend.tf backend.tf.off
+          terraform init
+
+      - name: Import existing resources
+        if: steps.still.outputs.missing == 'true'
+        run: bash ../.github/scripts/bootstrap-import.sh
+
+      - name: plan + compare with the reviewed plan
+        if: steps.still.outputs.missing == 'true'
+        id: plan
+        env:
+          REVIEWED: ${{ needs.plan.outputs.fingerprint }}
+        run: |
+          terraform plan -out=tfplan -no-color | tee plan.txt
+          bash ../.github/scripts/plan-fingerprint.sh tfplan
+          FP=$(cat fingerprint.txt)
+          if [ "$FP" != "$REVIEWED" ]; then
+            echo "::error::Plan differs from the one in job plan (AWS changed while waiting?). Nothing applied. Re-run the workflow."
+            exit 1
+          fi
+
+      - name: apply
+        if: steps.still.outputs.missing == 'true'
+        run: terraform apply -no-color tfplan
+
+      - name: Move bootstrap state into the bucket
+        if: steps.still.outputs.missing == 'true'
+        run: |
+          mv backend.tf.off backend.tf
+          terraform init -migrate-state -force-copy
+          rm -f terraform.tfstate terraform.tfstate.backup
+          aws s3api head-object --bucket "$STATE_BUCKET" --key "$BOOTSTRAP_KEY" >/dev/null
+          echo "::notice::Bootstrap state now at s3://$STATE_BUCKET/$BOOTSTRAP_KEY"
 
       - name: Remove local plan
         if: always()
@@ -247,38 +368,7 @@ jobs:
       # "will be created" in the plan below.
       - name: Import existing resources (adopt)
         if: steps.mode.outputs.mode == 'adopt'
-        run: |
-          ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
-          B="$STATE_BUCKET"
-          imports="
-          aws_s3_bucket.state|$B
-          aws_s3_bucket_ownership_controls.state|$B
-          aws_s3_bucket_public_access_block.state|$B
-          aws_s3_bucket_versioning.state|$B
-          aws_s3_bucket_server_side_encryption_configuration.state|$B
-          aws_s3_bucket_lifecycle_configuration.state|$B
-          aws_s3_bucket_policy.state|$B
-          aws_iam_role.github_deploy[0]|tutoring-github-deploy
-          aws_iam_role_policy_attachment.github_deploy_admin[0]|tutoring-github-deploy/arn:aws:iam::aws:policy/AdministratorAccess
-          aws_iam_role.github_plan[0]|tutoring-github-plan
-          aws_iam_role_policy_attachment.github_plan_readonly[0]|tutoring-github-plan/arn:aws:iam::aws:policy/ReadOnlyAccess
-          aws_iam_role_policy.github_plan_state[0]|tutoring-github-plan:state-lock-and-plans
-          "
-          if [ "$TF_VAR_create_oidc_provider" = true ]; then
-            imports="$imports
-          aws_iam_openid_connect_provider.github[0]|arn:aws:iam::$ACCOUNT:oidc-provider/token.actions.githubusercontent.com"
-          fi
-          echo "$imports" | while IFS='|' read -r addr id; do
-            addr=$(echo "$addr" | xargs); [ -n "$addr" ] || continue
-            if terraform import -no-color "$addr" "$id" > import.log 2>&1; then
-              echo "imported  $addr"
-            else
-              echo "::warning::not imported: $addr ($id). The plan will show it as 'create'."
-              grep -E 'Error|error' import.log | head -3
-            fi
-          done
-          rm -f import.log
-          terraform state list
+        run: bash ../.github/scripts/bootstrap-import.sh
 
       - name: plan
         run: |

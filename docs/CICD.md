@@ -44,8 +44,12 @@ the first run or adopt; Pipeline never runs it. A manual run with `mode = oidc` 
 the same plan/apply as a push, without CI after it.
 - Careful: here the deploy role changes its own trust policy. If a trust change
   is wrong, CI and CD can no longer log in. Fix it in the IAM console.
-- If the Bootstrap state is missing in S3, the push run fails and CI doesn't run.
-  Run Bootstrap by hand with `mode = setup`, `adopt = true` (STATE.md scenario 9).
+- If the Bootstrap state is missing in S3 (but the OIDC roles exist), it adopts
+  automatically: job `plan` imports the existing bucket/roles into a local state
+  and shows the plan. Job `adopt` waits for `aws-prod` approval, imports and plans
+  again, and applies only if the fingerprint matches (`.github/scripts/plan-fingerprint.sh`)
+  and nothing is deleted. Then it moves the state into the bucket and CI runs.
+  `mode = setup` with keys is only needed when the roles don't exist.
 
 ## CI (`ci.yml`): called by Pipeline after Bootstrap, every pull request, or by hand
 Triggers: `workflow_call` (Pipeline), `pull_request`, `workflow_dispatch`. The

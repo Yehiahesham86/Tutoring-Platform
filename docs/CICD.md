@@ -1,11 +1,13 @@
 # CI/CD
 
 ```
-push to main ──► Bootstrap ─ plan of bootstrap/ (read-only role)
+push to main ──► Pipeline (pipeline.yml) calls bootstrap.yml, then ci.yml (needs: bootstrap)
+                     │
+                 Bootstrap ─ plan of bootstrap/ (read-only role)
                      │         changes? → apply, waits for aws-prod approval (deploy role)
                      │ success              (no changes: done in ~1 min)
                      ▼
-PR / success ──► CI ─ fmt+validate · pytest · dbt parse · docker build ×3 · gitleaks
+PR / manual ──►  CI ─ fmt+validate · pytest · dbt parse · docker build ×3 · gitleaks
                      │ all green
                      ▼
                terraform plan  (role tutoring-github-plan: READ-ONLY)
@@ -23,22 +25,31 @@ you: Run "CD - Terraform" (sha) ──► approve aws-prod ──► download th
      s3://…/deployments/latest.json    last successful deploy
 ```
 
-## Bootstrap on push (`bootstrap.yml`, jobs `plan` + `apply`)
+## Pipeline (`pipeline.yml`): the push chain
+Bootstrap and CI have no `push` trigger of their own. On every push to `main`
+(or a manual run of **Pipeline**) `pipeline.yml` calls both as reusable workflows
+(`workflow_call`): job `ci` has `needs: bootstrap`, so a failed or cancelled
+Bootstrap skips CI. Both can still be run alone (`workflow_dispatch`). A called
+workflow runs with the caller's context: `github.sha`/`github.ref` = the pushed
+commit and the OIDC `sub` is the same as a direct run, so the role trusts need no
+change. Each run shows up under **Pipeline** in the Actions tab (not under CI).
+
+## Bootstrap (`bootstrap.yml`, mode `oidc`: jobs `plan` + `apply`; mode `setup`: job `setup`)
 Every push to `main` first plans `bootstrap/` (state bucket, OIDC roles) with the
 read-only role. When nothing changed, CI starts right after. When `bootstrap/`
 changed, job `apply` waits for the `aws-prod` approval and applies the saved plan
 with the deploy role. Then CI starts. No static keys are involved. The manual
-run (job `setup`, access keys of `aws-bootstrap`) is only for the first run or adopt.
+run with `mode = setup` (job `setup`, access keys of `aws-bootstrap`) is only for
+the first run or adopt; Pipeline never runs it. A manual run with `mode = oidc` =
+the same plan/apply as a push, without CI after it.
 - Careful: here the deploy role changes its own trust policy. If a trust change
   is wrong, CI and CD can no longer log in. Fix it in the IAM console.
 - If the Bootstrap state is missing in S3, the push run fails and CI doesn't run.
-  Run Bootstrap by hand with `adopt = true` (STATE.md scenario 9).
+  Run Bootstrap by hand with `mode = setup`, `adopt = true` (STATE.md scenario 9).
 
-## CI (`ci.yml`): after a successful Bootstrap run, every pull request, or by hand
-GitHub starts it with the `workflow_run` event. A failed or cancelled Bootstrap
-means no CI. In that case CI runs the file from `main` and checks out
-`workflow_run.head_sha`, the commit Bootstrap ran for. That commit is also the
-`<sha>` of the stored plan.
+## CI (`ci.yml`): called by Pipeline after Bootstrap, every pull request, or by hand
+Triggers: `workflow_call` (Pipeline), `pull_request`, `workflow_dispatch`. The
+commit under test is `github.sha`; it is also the `<sha>` of the stored plan.
 
 | Job | What it checks | AWS |
 |---|---|---|
@@ -46,7 +57,7 @@ means no CI. In that case CI runs the file from `main` and checks out
 | Spark transforms (pytest) | the 15 tests on PySpark 3.5.4 + Java 17 + Iceberg 1.6.1 (same as the job image), including real Iceberg MERGE | none |
 | dbt parse (Gold) | Gold models, refs, sources and tests compile (dummy env, no Athena connection) | none |
 | Build image ×3 | the Spark, dbt and catalog_manager images build (no push) | none |
-| Secret scan | gitleaks CLI 8.21.2 (checksum verified). For PRs it scans the PR's commits; otherwise every file of the commit. It uses the CLI because gitleaks-action doesn't support `workflow_run` | none |
+| Secret scan | gitleaks CLI 8.21.2 (checksum verified). For PRs it scans the PR's commits; otherwise every file of the commit. CLI = pinned + checksum verified, no gitleaks-action license | none |
 | **Terraform plan** | real `terraform plan` against AWS + the S3 state, after all the checks above pass. Result in the job summary. **On main** the saved plan goes to `plans/<sha>/` | read-only role |
 
 - The plan job is **skipped** until the repo variable `AWS_ACCOUNT_ID` exists, and
@@ -133,9 +144,9 @@ Order: Bootstrap workflow → GitHub variables/secret/environment → push to ma
       Required reviewers: you → **Environment secrets** `AWS_ACCESS_KEY_ID`,
       `AWS_SECRET_ACCESS_KEY`. These are environment secrets, not repo secrets,
       so only this approved job can read them.
-   3. Actions → **Bootstrap** → Run with `apply = false` → approve → read the plan
+   3. Actions → **Bootstrap** → Run with `mode = setup`, `apply = false` → approve → read the plan
       (`Plan: 11 to add`) and the leftover `stock-*` report.
-   4. Run again with `apply = true` → approve. It creates the bucket and roles
+   4. Run again with `mode = setup`, `apply = true` → approve. It creates the bucket and roles
       and moves its own state into `s3://tutoring-tfstate-yh-1345/bootstrap/terraform.tfstate`.
       The job summary shows the account ID to put in `AWS_ACCOUNT_ID`.
    5. **Delete the access key** (IAM → user → Security credentials → Delete,

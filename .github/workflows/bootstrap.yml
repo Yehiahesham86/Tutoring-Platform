@@ -1,17 +1,19 @@
 # Bootstrap: the Terraform state bucket + GitHub OIDC roles (bootstrap/).
-# First step of the chain:  push to main -> Bootstrap -> CI (on success) -> CD (manual)
+# Chain (pipeline.yml):  push to main -> Pipeline = Bootstrap -> CI (needs Bootstrap) ; CD manual
+# This file has no push trigger of its own: Pipeline calls it (workflow_call),
+# or run it alone from Actions -> Bootstrap -> Run workflow.
 #
-# On every push to main (jobs plan + apply, OIDC, no static keys):
+# mode = oidc (default; what Pipeline uses). Jobs plan + apply, OIDC, no static keys:
 #   plan   read-only plan role: plan of bootstrap/ against its state in S3.
-#          No changes -> done in ~1 min, CI starts.
+#          No changes -> done in ~1 min.
 #   apply  ONLY if bootstrap/ changes: waits for aws-prod approval, deploy role
-#          applies exactly that saved plan, then CI starts.
+#          applies exactly that saved plan.
 #          Careful: the deploy role here edits its OWN trust policy. A wrong
 #          trust change locks CI/CD out -> fix it in the IAM console.
 #
-# Manual run (job setup, Actions -> Bootstrap -> Run workflow): the one-time
-# first run / adopt, with static access keys of environment `aws-bootstrap`
-# (no OIDC role exists yet). Delete the key afterwards.
+# mode = setup (manual only, job setup): the one-time first run / adopt, with
+# static access keys of environment `aws-bootstrap` (no OIDC role exists yet).
+# Delete the key afterwards.
 #   first run   bucket missing  -> apply with local state -> migrate state into the bucket
 #   adopt       bucket exists, no bootstrap state -> import, apply, migrate
 #   later runs  bucket exists   -> state from s3://<bucket>/bootstrap/terraform.tfstate
@@ -19,26 +21,35 @@
 name: Bootstrap - state bucket + OIDC roles
 
 on:
-  push:
-    branches: [main]
+  workflow_call:          # from pipeline.yml
+    inputs:
+      mode:
+        description: oidc (plan + apply on changes) | setup (manual only)
+        type: string
+        default: oidc
   workflow_dispatch:
     inputs:
+      mode:
+        description: "oidc = plan, apply on changes after aws-prod approval | setup = one-time first run / adopt with access keys"
+        type: choice
+        options: [oidc, setup]
+        default: oidc
       apply:
-        description: Apply (false = plan only)
+        description: "setup only: apply (false = plan only)"
         type: boolean
         default: false
       create_oidc_provider:
-        description: Create the GitHub OIDC provider (false if the account already has one)
+        description: "setup only: create the GitHub OIDC provider (false if the account already has one)"
         type: boolean
         default: true
       adopt:
-        description: Bucket exists but has no bootstrap state -> import the existing bucket + roles
+        description: "setup only: bucket exists but has no bootstrap state -> import the existing bucket + roles"
         type: boolean
         default: false
 
 permissions:
   contents: read
-  id-token: write   # OIDC for the push jobs (plan / apply)
+  id-token: write   # OIDC for jobs plan / apply
 
 concurrency:
   group: terraform-bootstrap
@@ -53,10 +64,10 @@ env:
   TF_INPUT: "false"
 
 jobs:
-  # ------------------------------------------------ on push: plan, apply if needed
+  # ------------------------------------------------ mode oidc: plan, apply if needed
   plan:
     name: bootstrap plan (read-only)
-    if: github.event_name == 'push'
+    if: inputs.mode != 'setup'
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -76,7 +87,7 @@ jobs:
       - name: Bootstrap state must exist
         run: |
           aws s3api head-object --bucket "$STATE_BUCKET" --key "$BOOTSTRAP_KEY" >/dev/null 2>&1 \
-            || { echo "::error::No s3://$STATE_BUCKET/$BOOTSTRAP_KEY. Run Bootstrap by hand once (adopt = true if the bucket exists, docs/STATE.md scenario 9)."; exit 1; }
+            || { echo "::error::No s3://$STATE_BUCKET/$BOOTSTRAP_KEY. Run Bootstrap by hand once with mode = setup (adopt = true if the bucket exists, docs/STATE.md scenario 9)."; exit 1; }
 
       - uses: hashicorp/setup-terraform@v3
         with:
@@ -160,10 +171,11 @@ jobs:
         working-directory: .
         run: rm -f bootstrap/tfplan
 
-  # ------------------------------------------------ manual: first run / adopt (static keys)
+  # ------------------------------------------------ mode setup: first run / adopt (static keys)
   setup:
     name: bootstrap setup (manual, access keys)
-    if: github.event_name == 'workflow_dispatch'
+    # workflow_dispatch only: Pipeline must never use the static keys
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'setup'
     runs-on: ubuntu-24.04
     environment: aws-bootstrap
     defaults:

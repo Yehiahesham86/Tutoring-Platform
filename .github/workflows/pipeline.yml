@@ -1,0 +1,39 @@
+# Pipeline: the push chain. Bootstrap and CI have no push trigger of their own;
+# this file calls them as reusable workflows, so the order is enforced by needs:
+#
+#   push to main ─► bootstrap (bootstrap.yml, mode oidc) ─► ci (ci.yml) ─► stored plan
+#                                                                 CD (cd.yml) stays manual
+#
+# A failed / cancelled Bootstrap -> CI is skipped. Each one can still be run
+# alone: Actions -> Bootstrap / CI -> Run workflow.
+# Called workflows run with the caller's context: github.sha / github.ref are
+# the pushed commit, and the OIDC subject is the same as a direct run on main,
+# so the role trust policies need no change.
+name: Pipeline
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:     # re-run the whole chain on main by hand
+
+permissions:
+  contents: read
+
+jobs:
+  bootstrap:
+    name: Bootstrap
+    uses: ./.github/workflows/bootstrap.yml
+    with:
+      mode: oidc
+    permissions:
+      contents: read
+      id-token: write    # OIDC -> tutoring-github-plan / -deploy (no secrets needed)
+
+  ci:
+    name: CI
+    needs: bootstrap
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+      id-token: write    # job plan -> tutoring-github-plan
+    secrets: inherit     # TF_VAR_DATABASE_PASSWORD for the plan job

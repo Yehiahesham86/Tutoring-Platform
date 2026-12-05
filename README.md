@@ -17,7 +17,7 @@ query, so they never disappear silently.
 ![Iceberg](https://img.shields.io/badge/Apache%20Iceberg-1.6.1-1E90FF)
 ![dbt](https://img.shields.io/badge/dbt--athena-1.11-FF694B)
 ![Tests](https://img.shields.io/badge/pytest-15%20passing-brightgreen)
-[![CI](https://github.com/Yehiahesham86/Tutoring-Platform/actions/workflows/ci.yml/badge.svg)](https://github.com/Yehiahesham86/Tutoring-Platform/actions/workflows/ci.yml)
+[![Pipeline](https://github.com/Yehiahesham86/Tutoring-Platform/actions/workflows/pipeline.yml/badge.svg)](https://github.com/Yehiahesham86/Tutoring-Platform/actions/workflows/pipeline.yml)
 ![Power BI](https://img.shields.io/badge/BI-Power%20BI-F2C811)
 
 > **Status (2026-12-04):** Source → Raw → Bronze → Silver → quarantine → Gold
@@ -245,7 +245,7 @@ models, and use a Step Functions Map state per table.
 ├── main.tf  variables.tf  outputs.tf  providers.tf  versions.tf   root module
 ├── backend.tf                      remote state: S3 + native lockfile
 ├── bootstrap/                      once: state bucket (versioned, encrypted) + GitHub OIDC role
-├── .github/workflows/               ci.yml (every push) + cd.yml (manual plan / gated apply)
+├── .github/workflows/               pipeline.yml (push: bootstrap.yml -> ci.yml) + cd.yml (manual, gated apply)
 ├── docs/RUNBOOK.md                 deploy, run, test, troubleshoot (detailed)
 ├── docs/STATE.md                   state design + scenarios (migrate, stuck lock, restore)
 ├── docs/CICD.md                    what CI checks, CD one-time setup (OIDC, state bucket)
